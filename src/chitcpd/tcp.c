@@ -131,7 +131,40 @@ int chitcpd_tcp_state_handle_CLOSED(serverinfo_t *si, chisocketentry_t *entry, t
 {
     if (event == APPLICATION_CONNECT)
     {
-        /* Your code goes here */
+        // Creating TCB and sending SYN packet to the recepient.
+        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        /* Initialize tcp_data */
+        // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
+        tcp_data->ISS = 1;
+        tcp_data->SND_UNA = 1; // The earliest unacknowledged sequence number.
+        tcp_data->SND_NXT = 1; // The next sequence number that can be used to send data.
+        tcp_data->SND_WND = TCP_BUFFER_SIZE; // LB = SND_UNA, RB = (Size window -- SND_UNA) AKA size of buffer for other host
+        
+        tcp_data->IRS = 1;
+        tcp_data->RCV_NXT = 1;
+        tcp_data->RCV_WND = TCP_BUFFER_SIZE;
+        
+        // Constructing a SYN packet
+        /* Allocate memory for the packet */
+        tcp_packet_t *packet = calloc(1, sizeof(tcp_packet_t));
+
+        /* Used to easily access header fields */
+        tcphdr_t *header;
+
+        chitcpd_tcp_packet_create(entry, packet, NULL, 0);
+
+        /* Get pointer to header */
+        header = TCP_PACKET_HEADER(packet);
+
+        /* Fill in header fields */
+        header->seq = chitcp_htonl(tcp_data->ISS); 
+        header->win = chitcp_htons(tcp_data->RCV_WND);
+        header->syn = 1; // setting the SYN flag to 1
+
+        // Send SYN packet (1st packet in 3-way handshake)
+        chitcpd_send_tcp_packet(si, entry, packet);
+        // Update the state of the connection to SYN_SENT
+        chitcpd_update_tcp_state(si, entry, SYN_SENT);
     }
     else if (event == CLEANUP)
     {
@@ -148,6 +181,10 @@ int chitcpd_tcp_state_handle_LISTEN(serverinfo_t *si, chisocketentry_t *entry, t
     if (event == PACKET_ARRIVAL)
     {
         /* Your code goes here */
+
+        // Checking if the packet is a SYN packet
+
+        
     }
     else
         chilog(WARNING, "In LISTEN state, received unexpected event.");
@@ -286,7 +323,7 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
     else
        chilog(WARNING, "In CLOSE_WAIT state, received unexpected event (%i).", event);
 
-
+       
     return CHITCP_OK;
 }
 
