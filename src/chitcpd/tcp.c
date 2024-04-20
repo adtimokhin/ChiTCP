@@ -125,8 +125,226 @@ void tcp_data_free(serverinfo_t *si, chisocketentry_t *entry)
 
     /* Cleanup of additional tcp_data_t fields goes here */
 }
+/*
+Call this function in case of packet arrival event. This function condenses general
+handling of packets for all states by checking universally binding conditionals 
+identified in RFC 793 before doing checks for individual states.
 
+When using this helper function, always check if its -1 
+*/
+int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
+{
+    // Gather general packet information for later user
+    tcp_packet_t *rcvd_packet = NULL;
+    tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+    tcp_state_t tcp_state = entry->tcp_state;
+    // Acceptable boolean starts True, and is turned False when we must send an Ack / reset segment.
+    int acceptable = 1;
+    // Constants:
+    int NO_PACKET = -1;
+    if (tcp_data->pending_packets) 
+    {
+        /* tcp_data->pending_packets points to the head node of the list */
+        rcvd_packet = tcp_data->pending_packets->packet;
 
+        /* This removes the list node at the head of the list */
+        chitcp_packet_list_pop_head(&tcp_data->pending_packets);
+    }
+    else
+    {
+        chilog(DEBUG, "No packet recieved in buffer");
+        return NO_PACKET;
+    }
+    tcphdr_t *header = TCP_PACKET_HEADER(rcvd_packet);
+
+    // Universal packet handling conditions, as specified from TCP page 69 onwards :
+    // (def check number conversions here)
+    if (tcp_data->RCV_WND == 0)
+    {
+        if (SEG_LEN(rcvd_packet) == 0)
+        {
+            if (SEG_SEQ(rcvd_packet) != tcp_data->RCV_NXT)
+            {
+                acceptable = 0;
+            }
+        }
+        else
+        {
+            if ((tcp_data->RCV_NXT > SEG_SEQ(rcvd_packet)) || (SEG_SEQ(rcvd_packet) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND)))
+            {
+                acceptable = 0;
+            }
+        }
+    }
+    else if (tcp_data->RCV_WND > 0)
+    {
+        if (SEG_LEN(rcvd_packet) == 0)
+        {
+            acceptable = 0;
+        }
+        else
+        {
+            if (((tcp_data->RCV_NXT > (SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet) - 1)) || ((SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet) - 1) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND))) && 
+            ((tcp_data->RCV_NXT > SEG_SEQ(rcvd_packet)) || (SEG_SEQ(rcvd_packet) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND))))
+            {
+                acceptable = 0;
+            }
+        }
+    }
+    if (header->syn == 1)
+    {
+        // FIX LATER: if syn is "in the window," set acceptable to 0 and do much more
+        // Look at page 71 for guidance
+    }
+    if (header->ack == 0)
+    {
+        acceptable = 0;
+    }
+
+    // Individualistic handling based on state :
+    if (acceptable)
+    {
+        // when something goes wrong in one of these states, set acceptable to 1 and break.
+        if (tcp_state == LISTEN)
+        {
+            if (header->ack==1)
+            {
+                // NOTE: Make Ed post about this conditional, as it seems contradictory.
+                acceptable = 0;
+            }
+            else if (header->syn == 1)
+            {
+                /* Initialize tcp_data */
+                // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
+                tcp_data->ISS = 1;
+                tcp_data->SND_UNA = 1; // The earliest unacknowledged sequence number. Must equal ISS here.
+                tcp_data->SND_NXT = 2; // The next sequence number that can be used to send data.
+                tcp_data->SND_WND = TCP_BUFFER_SIZE; // LB = SND_UNA, RB = (Size window -- SND_UNA) AKA size of buffer for other host
+                
+                tcp_data->IRS = SEG_SEQ(rcvd_packet);
+                tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + 1;
+                tcp_data->RCV_WND = SEG_WND(rcvd_packet);
+
+                // Construct ACK and SYN packet to send together
+                tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
+                chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
+                /* Get pointer to header */
+                tcphdr_t *send_header = TCP_PACKET_HEADER(send_packet);
+                /* Fill in header fields based on received packet */
+                send_header->seq = chitcp_htonl(tcp_data->ISS); 
+                // Syn and ack together in same message?
+                send_header->ack = 1;
+                send_header->syn = 1;
+                send_header->win = SEG_WND(rcvd_packet); // This may be wrong
+
+                // Send the send_packet off to the peer socket
+                chitcpd_send_tcp_packet(si, entry, send_packet);
+                // Update the state of the connection to SYN_RCVD
+                chitcpd_update_tcp_state(si, entry, SYN_RCVD);
+            }
+            else
+            {
+                acceptable = 0;
+            }
+        }
+        else if (tcp_state == SYN_RCVD)
+        {
+            if (header->ack == 1)
+            {
+                // Only action needed is to change state of connection.
+                chitcpd_update_tcp_state(si, entry, ESTABLISHED);
+            } 
+            else 
+            {
+                acceptable = 0;
+            }
+        }
+        else if (tcp_state == SYN_SENT)
+        {
+            // Note: read manual again and see if ack necessarily needs to be set for this part?
+            if ((header->ack == 1) && (header->syn == 1))
+            {
+                if ((SEG_ACK(rcvd_packet) <= tcp_data->ISS) || (SEG_ACK(rcvd_packet) > tcp_data->SND_NXT) || (tcp_data->SND_UNA > SEG_ACK(rcvd_packet)))
+                {
+                    acceptable = 0;
+                }
+                else
+                {
+                    /* Set tcp_data from peer */
+                    tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+
+                    tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + 1;
+                    tcp_data->RCV_WND = SEG_WND(rcvd_packet);
+                    tcp_data->IRS = SEG_SEQ(rcvd_packet);
+
+                    // Construct ACK packet to send together
+                    tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
+                    chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
+                    /* Get pointer to header */
+                    tcphdr_t *send_header = TCP_PACKET_HEADER(send_packet);
+                    /* Fill in header fields based on received packet */
+
+                    send_header->ack = 1;
+                    send_header->seq = tcp_data->SND_NXT; 
+                    send_header->ack_seq = tcp_data->RCV_NXT;
+
+                    // Send the send_packet off to the peer socket
+                    chitcpd_send_tcp_packet(si, entry, send_packet);
+                    // Update the state of the connection to ESTABLISHED
+                    chitcpd_update_tcp_state(si, entry, ESTABLISHED);
+                }
+            }
+            else
+            {
+                acceptable = 0;
+                // Note: if you must account for separate syn and ack, then this may fail
+            }
+        }
+        else if (tcp_state == ESTABLISHED)
+        {
+
+        }
+        else if (tcp_state == FIN_WAIT_1)
+        {
+
+        }
+        else if (tcp_state == FIN_WAIT_2)
+        {
+
+        }
+        else if (tcp_state == CLOSE_WAIT)
+        {
+
+        }
+        else if (tcp_state == CLOSING)
+        {
+
+        }
+        else if (tcp_state == LAST_ACK)
+        {
+
+        }
+    }
+
+    if (!acceptable)
+    {
+        tcp_packet_t *rst_packet = calloc(1, sizeof(tcp_packet_t));
+        tcphdr_t *rst_header;
+        chitcpd_tcp_packet_create(entry, rst_packet, NULL, 0);
+        rst_header = TCP_PACKET_HEADER(rst_packet);
+
+        // should do conversion here?
+        rst_header->rst = 1;
+        rst_header->seq = tcp_data->SND_NXT; 
+        rst_header->ack_seq = tcp_data->RCV_NXT; 
+        rst_header->ack = 1; // setting the SYN flag to 1
+
+        chitcpd_send_tcp_packet(si, entry, rst_packet);
+    }
+
+    chitcp_tcp_packet_free(rcvd_packet);
+    return CHITCP_OK;
+}
 int chitcpd_tcp_state_handle_CLOSED(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     if (event == APPLICATION_CONNECT)
@@ -137,7 +355,7 @@ int chitcpd_tcp_state_handle_CLOSED(serverinfo_t *si, chisocketentry_t *entry, t
         // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
         tcp_data->ISS = 1;
         tcp_data->SND_UNA = 1; // The earliest unacknowledged sequence number.
-        tcp_data->SND_NXT = 1; // The next sequence number that can be used to send data.
+        tcp_data->SND_NXT = 2; // The next sequence number that can be used to send data. Set to UNA+1 at start.
         tcp_data->SND_WND = TCP_BUFFER_SIZE; // LB = SND_UNA, RB = (Size window -- SND_UNA) AKA size of buffer for other host
         
         tcp_data->IRS = 1;
@@ -180,63 +398,7 @@ int chitcpd_tcp_state_handle_LISTEN(serverinfo_t *si, chisocketentry_t *entry, t
 {
     if (event == PACKET_ARRIVAL)
     {
-        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-        
-        // Checking if the packet is a SYN packet
-        tcp_packet_t *rcvd_packet = NULL;
-        if (tcp_data->pending_packets) 
-        {
-            /* tcp_data->pending_packets points to the head node of the list */
-            rcvd_packet = tcp_data->pending_packets->packet;
 
-            /* This removes the list node at the head of the list */
-            chitcp_packet_list_pop_head(&tcp_data->pending_packets);
-        }
-        else
-        {
-            chilog(DEBUG, "LISTEN/PACKET_ARRIVAL: No packet recieved in buffer");
-            // must do something?
-        }
-        tcphdr_t *header = TCP_PACKET_HEADER(rcvd_packet);
-        if (header->syn == 1)
-        {
-            /* Initialize tcp_data */
-            // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
-            tcp_data->ISS = 1;
-            tcp_data->SND_UNA = 1; // The earliest unacknowledged sequence number.
-            tcp_data->SND_NXT = 1; // The next sequence number that can be used to send data.
-            tcp_data->SND_WND = TCP_BUFFER_SIZE; // LB = SND_UNA, RB = (Size window -- SND_UNA) AKA size of buffer for other host
-            
-            tcp_data->IRS = 1;
-            tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet);
-            tcp_data->RCV_WND = SEG_WND(rcvd_packet);
-
-            // Construct ACK and SYN packet to send together
-            tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
-            chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
-            /* Get pointer to header */
-            tcphdr_t *send_header = TCP_PACKET_HEADER(send_packet);
-            /* Fill in header fields based on received packet */
-            send_header->seq = chitcp_htonl(tcp_data->ISS); 
-            // Syn and ack together in same message?
-            send_header->ack = 1;
-            send_header->syn = 1;
-            send_header->win = SEG_WND(rcvd_packet); // This may be wrong
-            send_header->syn = 1; // setting the SYN flag to 1
-
-            // Send the send_packet off to the peer socket
-            chitcpd_send_tcp_packet(si, entry, send_packet);
-            // Update the state of the connection to SYN_RCVD
-            chitcpd_update_tcp_state(si, entry, SYN_RCVD);
-        }
-        else
-        {
-            chilog(DEBUG, "LISTEN/PACKET_ARRIVAL: Packet received is not a syn");
-            // must do something?
-        }
-        // free the rcvd packet
-        chitcp_tcp_packet_free(rcvd_packet);
-        
     }
     else
         chilog(WARNING, "In LISTEN state, received unexpected event.");
@@ -248,36 +410,6 @@ int chitcpd_tcp_state_handle_SYN_RCVD(serverinfo_t *si, chisocketentry_t *entry,
 {
     if (event == PACKET_ARRIVAL)
     {
-        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-        
-        // Checking if the packet is a ACK packet
-        tcp_packet_t *rcvd_packet = NULL;
-        if (tcp_data->pending_packets) 
-        {
-            /* tcp_data->pending_packets points to the head node of the list */
-            rcvd_packet = tcp_data->pending_packets->packet;
-
-            /* This removes the list node at the head of the list */
-            chitcp_packet_list_pop_head(&tcp_data->pending_packets);
-        }
-        else
-        {
-            chilog(DEBUG, "SYN_RCVD/PACKET_ARRIVAL: No packet recieved in buffer");
-            // must do something?
-        }
-        tcphdr_t *header = TCP_PACKET_HEADER(rcvd_packet);
-        if (header->ack == 1)
-        {
-            // Only action needed is to change state of connection.
-            chitcpd_update_tcp_state(si, entry, ESTABLISHED);
-
-        } 
-        else 
-        {
-            chilog(DEBUG, "SYN_RCVD/PACKET_ARRIVAL: Packet received is not an ack");
-        }
-        // free the rcvd packet
-        chitcp_tcp_packet_free(rcvd_packet);
         
     }
     else if (event == TIMEOUT_RTX)
@@ -294,53 +426,7 @@ int chitcpd_tcp_state_handle_SYN_SENT(serverinfo_t *si, chisocketentry_t *entry,
 {
     if (event == PACKET_ARRIVAL)
     {
-        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
         
-        tcp_packet_t *rcvd_packet = NULL;
-        if (tcp_data->pending_packets) 
-        {
-            /* tcp_data->pending_packets points to the head node of the list */
-            rcvd_packet = tcp_data->pending_packets->packet;
-
-            /* This removes the list node at the head of the list */
-            chitcp_packet_list_pop_head(&tcp_data->pending_packets);
-        }
-        else
-        {
-            chilog(DEBUG, "SYN_SENT/PACKET_ARRIVAL: No packet recieved in buffer");
-            // must do something?
-        }
-        tcphdr_t *header = TCP_PACKET_HEADER(rcvd_packet);
-        if ((header->ack == 1) && (header->syn == 1))
-        {
-            /* Set tcp_data from peer */
-            // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
-            tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet);
-            tcp_data->RCV_WND = SEG_WND(rcvd_packet);
-
-            // Construct ACK packet to send together
-            tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
-            chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
-            /* Get pointer to header */
-            tcphdr_t *send_header = TCP_PACKET_HEADER(send_packet);
-            /* Fill in header fields based on received packet */
-            // Syn and ack together in same message?
-            send_header->ack = 1;
-
-            // Send the send_packet off to the peer socket
-            chitcpd_send_tcp_packet(si, entry, send_packet);
-            // Update the state of the connection to ESTABLISHED
-            chitcpd_update_tcp_state(si, entry, ESTABLISHED);
-        }
-        else
-        {
-            chilog(DEBUG, "SYN_SENT/PACKET_ARRIVAL: Packet received is not a syn + ack");
-            // must do something?
-
-            // Note: if you must account for separate syn and ack, then this may fail
-        }
-        // free the rcvd packet
-        chitcp_tcp_packet_free(rcvd_packet);
     }
     else if (event == TIMEOUT_RTX)
     {
