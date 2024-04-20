@@ -140,8 +140,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
     tcp_state_t tcp_state = entry->tcp_state;
     // Acceptable boolean starts True, and is turned False when we must send an Ack / reset segment.
     int acceptable = 1;
-    // Constants:
-    int NO_PACKET = -1;
+
+    pthread_mutex_lock(&(tcp_data->lock_pending_packets));
     if (tcp_data->pending_packets) 
     {
         /* tcp_data->pending_packets points to the head node of the list */
@@ -153,8 +153,11 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
     else
     {
         chilog(DEBUG, "No packet recieved in buffer");
-        return NO_PACKET;
+        return CHITCP_OK;
     }
+    pthread_mutex_unlock(&(tcp_data->lock_pending_packets));
+
+
     tcphdr_t *header = TCP_PACKET_HEADER(rcvd_packet);
 
     // Universal packet handling conditions, as specified from TCP page 69 onwards :
@@ -235,7 +238,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 // Syn and ack together in same message?
                 send_header->ack = 1;
                 send_header->syn = 1;
-                send_header->win = SEG_WND(rcvd_packet); // This may be wrong
+                send_header->win = chitcp_htonl(SEG_WND(rcvd_packet)); // This may be wrong
 
                 // Send the send_packet off to the peer socket
                 chitcpd_send_tcp_packet(si, entry, send_packet);
@@ -285,8 +288,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                     /* Fill in header fields based on received packet */
 
                     send_header->ack = 1;
-                    send_header->seq = tcp_data->SND_NXT; 
-                    send_header->ack_seq = tcp_data->RCV_NXT;
+                    send_header->seq = chitcp_htonl(tcp_data->SND_NXT); 
+                    send_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT); //not sure if these conversions needed or will cause issues
 
                     // Send the send_packet off to the peer socket
                     chitcpd_send_tcp_packet(si, entry, send_packet);
@@ -335,8 +338,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
         // should do conversion here?
         rst_header->rst = 1;
-        rst_header->seq = tcp_data->SND_NXT; 
-        rst_header->ack_seq = tcp_data->RCV_NXT; 
+        rst_header->seq = chitcp_htonl(tcp_data->SND_NXT); 
+        rst_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT); 
         rst_header->ack = 1; // setting the SYN flag to 1
 
         chitcpd_send_tcp_packet(si, entry, rst_packet);
@@ -398,7 +401,7 @@ int chitcpd_tcp_state_handle_LISTEN(serverinfo_t *si, chisocketentry_t *entry, t
 {
     if (event == PACKET_ARRIVAL)
     {
-
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else
         chilog(WARNING, "In LISTEN state, received unexpected event.");
@@ -410,7 +413,7 @@ int chitcpd_tcp_state_handle_SYN_RCVD(serverinfo_t *si, chisocketentry_t *entry,
 {
     if (event == PACKET_ARRIVAL)
     {
-        
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
@@ -426,7 +429,7 @@ int chitcpd_tcp_state_handle_SYN_SENT(serverinfo_t *si, chisocketentry_t *entry,
 {
     if (event == PACKET_ARRIVAL)
     {
-        
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
@@ -446,7 +449,7 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
     }
     else if (event == PACKET_ARRIVAL)
     {
-        /* Your code goes here */
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == APPLICATION_RECEIVE)
     {
@@ -474,7 +477,7 @@ int chitcpd_tcp_state_handle_FIN_WAIT_1(serverinfo_t *si, chisocketentry_t *entr
 {
     if (event == PACKET_ARRIVAL)
     {
-        /* Your code goes here */
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == APPLICATION_RECEIVE)
     {
@@ -499,7 +502,7 @@ int chitcpd_tcp_state_handle_FIN_WAIT_2(serverinfo_t *si, chisocketentry_t *entr
 {
     if (event == PACKET_ARRIVAL)
     {
-        /* Your code goes here */
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == APPLICATION_RECEIVE)
     {
@@ -524,7 +527,7 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
     }
     else if (event == PACKET_ARRIVAL)
     {
-        /* Your code goes here */
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
@@ -546,7 +549,7 @@ int chitcpd_tcp_state_handle_CLOSING(serverinfo_t *si, chisocketentry_t *entry, 
 {
     if (event == PACKET_ARRIVAL)
     {
-        /* Your code goes here */
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
@@ -575,7 +578,7 @@ int chitcpd_tcp_state_handle_LAST_ACK(serverinfo_t *si, chisocketentry_t *entry,
 {
     if (event == PACKET_ARRIVAL)
     {
-        /* Your code goes here */
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
