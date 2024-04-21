@@ -100,7 +100,6 @@
 
 
 
-
 void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
 {
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
@@ -274,9 +273,9 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 
                 // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
                 // for sending
-                tcp_data->ISS = 1;
-                tcp_data->SND_UNA = 1; // The earliest unacknowledged sequence number. Must equal ISS here.
-                tcp_data->SND_NXT = 2; // The next sequence number that can be used to send data.
+                tcp_data->ISS = 1044;
+                tcp_data->SND_UNA = tcp_data->ISS; // The earliest unacknowledged sequence number. Must equal ISS here.
+                tcp_data->SND_NXT = tcp_data->ISS + 1; // The next sequence number that can be used to send data.
                 tcp_data->SND_WND = SEG_WND(rcvd_packet); // LB = SND_UNA, RB = (Size window -- SND_UNA) AKA size of buffer for other host
                 
                 // for receiving
@@ -370,7 +369,40 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         }
         else if (tcp_state == ESTABLISHED)
         {
-            /* Awaits implementation */
+
+            // FIXME: For now, we will drop the message if it has no payload
+            if (SEG_LEN(rcvd_packet) == 0)
+            {
+                chilog(DEBUG, "Received a packet with no payload. Dropping it.");
+                return CHITCP_OK;
+            }
+
+            // We received a packet in the ESTABLISHED state.
+            // We will be sending an ACK packet back to the sender.
+            
+            // for sending
+            tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+
+            // for receiving
+            tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet); // TODO: Maybe we need to add +1 at the end...
+
+            // TODO: Update the window size
+
+            // Construct ACK packet to send together
+            tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
+            chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
+            /* Get pointer to header */
+            tcphdr_t *send_header = TCP_PACKET_HEADER(send_packet);
+            /* Fill in header fields based on received packet */
+            send_header->seq = chitcp_htonl(tcp_data->SND_UNA);
+            send_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
+            send_header->win = chitcp_htons(tcp_data->RCV_WND);
+
+            // flags
+            send_header->ack = 1;
+
+            // Send the send_packet off to the peer socket
+            chitcpd_send_tcp_packet(si, entry, send_packet);
         }
         else if (tcp_state == FIN_WAIT_1)
         {
@@ -394,7 +426,6 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         }
     }
 
-    // TODO: Uncomment after testing
     if (!acceptable)
     {
         tcp_packet_t *rst_packet = calloc(1, sizeof(tcp_packet_t));
@@ -424,9 +455,9 @@ int chitcpd_tcp_state_handle_CLOSED(serverinfo_t *si, chisocketentry_t *entry, t
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
         /* Initialize tcp_data */
         // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
-        tcp_data->ISS = 1;
-        tcp_data->SND_UNA = 1; // The earliest unacknowledged sequence number.
-        tcp_data->SND_NXT = 2; // The next sequence number that can be used to send data. Set to UNA+1 at start.
+        tcp_data->ISS = 468;
+        tcp_data->SND_UNA = tcp_data->ISS; // The earliest unacknowledged sequence number.
+        tcp_data->SND_NXT = tcp_data->ISS + 1; // The next sequence number that can be used to send data. Set to UNA+1 at start.
         tcp_data->SND_WND = TCP_BUFFER_SIZE; // LB = SND_UNA, RB = (Size window -- SND_UNA) AKA size of buffer for other host
         
         // miscelanous values - they will be set to some meaningful later on
@@ -470,7 +501,7 @@ int chitcpd_tcp_state_handle_LISTEN(serverinfo_t *si, chisocketentry_t *entry, t
 {
     if (event == PACKET_ARRIVAL)
     {
-       chitcpd_packet_handler_helper(si, entry, event);// TODO: Uncomment this later. Currently testing that we get to send a message from this place.
+       chitcpd_packet_handler_helper(si, entry, event);
     }
     else
         chilog(WARNING, "In LISTEN state, received unexpected event.");
@@ -514,7 +545,39 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
 {
     if (event == APPLICATION_SEND)
     {
-        /* Your code goes here */
+        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        circular_buffer_t send_buffer = tcp_data->send;
+
+        int init_count = circular_buffer_count(&send_buffer);
+        // Get the data from the send buffer
+        uint8_t *data = calloc(1, 1072);
+        uint32_t window_size = 1072;// TODO: Set it to the actual window size
+        bool_t peek = false;
+        int data_len = circular_buffer_read(&send_buffer, data, window_size, peek);
+
+        chilog(DEBUG, "Read some data from the send buffer: %d", data_len);
+        int final_count = circular_buffer_count(&send_buffer);
+
+        // log initial and final counts
+        chilog(DEBUG, "Initial count: %d, Final count: %d", init_count, final_count);
+
+        // // Construct a packet
+        tcp_packet_t *packet = calloc(1, sizeof(tcp_packet_t));
+        chitcpd_tcp_packet_create(entry, packet, data, data_len);
+
+        // Get the header
+        tcphdr_t *header = TCP_PACKET_HEADER(packet);
+
+        // Fill in the header fields
+        header->seq = chitcp_htonl(tcp_data->SND_NXT);
+        header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
+        header->win = chitcp_htons(tcp_data->RCV_WND);
+
+        // flags
+        header->ack = 1;
+
+        // Send the packet
+        chitcpd_send_tcp_packet(si, entry, packet);
     }
     else if (event == PACKET_ARRIVAL)
     {
