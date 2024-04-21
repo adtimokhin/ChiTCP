@@ -214,13 +214,46 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         if (header->syn == 1)
         {
             // FIX LATER: if syn is "in the window," set acceptable to 0 and do much more
-            // Look at page 71 for guidance
+            if SND.NXT =< SEG.SYN < SND.NXT+SND.WND 
+            {
+                chilog(DEBUG, "SYN found in window");
+
+                // Step #1: All outstanding RECEIVES and SENDS are met with reset segments
+
+                // Step #2: Flush the segment queue completely empty
+                pthread_mutex_lock(&(tcp_data->lock_pending_packets));
+                if (tcp_data->pending_packets) 
+                {
+                    // flush pending packet list
+                    chitcp_packet_list_destroy(tcp_data->pending_packets);
+                }
+                pthread_mutex_unlock(&(tcp_data->lock_pending_packets));
+
+                // Step #3: Give the user a general "connection reset" signal 
+                // (this is just a copy of unacceptable that allows freeing afterwards)
+                tcp_packet_t *rst_packet = calloc(1, sizeof(tcp_packet_t));
+                tcphdr_t *rst_header;
+                chitcpd_tcp_packet_create(entry, rst_packet, NULL, 0);
+                rst_header = TCP_PACKET_HEADER(rst_packet);
+
+                // should do conversion here?
+                rst_header->rst = 1;
+                rst_header->seq = chitcp_htonl(tcp_data->SND_NXT); 
+                rst_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT); 
+                rst_header->ack = 1; // setting the SYN flag to 1
+
+                chitcpd_send_tcp_packet(si, entry, rst_packet);
+                // Step #4: Update to CLOSED state
+                chitcpd_update_tcp_state(si, entry, CLOSED);
+                // Step #5: Delete the Transmission Control Block
+                free(tcp_data);
+
+            }
         }
         if (header->ack == 0)
         {
             acceptable = 0;
             chilog(DEBUG, "PACKET HANDLING: ack == 0 not acceptable");
-            // why doesn't this correlate to page 72 request?
         }
     }
 
@@ -251,7 +284,6 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + 1;
                 tcp_data->RCV_WND = TCP_BUFFER_SIZE;
                 
-
                 /* Construct ACK and SYN packet */
                 tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
                 chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
@@ -494,7 +526,26 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
     }
     else if (event == APPLICATION_CLOSE)
     {
-        /* Your code goes here */
+        // Creating TCB and sending SYN packet to the recepient.
+        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        // CLOSE has been requested, but must wait til buffer is empty to continue.
+        tcp_data->closing = TRUE;
+
+        // Only commence CLOSING if the send buffer is empty.
+        // Will have to check the tcp_data->closing bool in other parts of the code.
+        if circular_buffer_count(tcp_data->send) == 0
+            tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
+            tcphdr_t *fin_header;
+            chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
+            fin_header = TCP_PACKET_HEADER(fin_packet);
+            
+            /* Fill in header fields */
+            header->fin = 1;
+
+            // Send SYN packet (1st packet in 3-way handshake)
+            chitcpd_send_tcp_packet(si, entry, fin_packet);
+            // Update the state of the connection to FIN_WAIT_1
+            chitcpd_update_tcp_state(si, entry, FIN_WAIT_1);
     }
     else if (event == TIMEOUT_RTX)
     {
@@ -560,7 +611,26 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
 {
     if (event == APPLICATION_CLOSE)
     {
-        /* Your code goes here */
+        // Creating TCB and sending SYN packet to the recepient.
+        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        // CLOSE has been requested, but must wait til buffer is empty to continue.
+        tcp_data->closing = TRUE;
+
+        // Only commence CLOSING if the send buffer is empty.
+        // Will have to check the tcp_data->closing bool in other parts of the code.
+        if circular_buffer_count(tcp_data->send) == 0
+            tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
+            tcphdr_t *fin_header;
+            chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
+            fin_header = TCP_PACKET_HEADER(fin_packet);
+            
+            /* Fill in header fields */
+            header->fin = 1;
+
+            // Send SYN packet (1st packet in 3-way handshake)
+            chitcpd_send_tcp_packet(si, entry, fin_packet);
+            // Update the state of the connection to CLOSING
+            chitcpd_update_tcp_state(si, entry, CLOSING);
     }
     else if (event == PACKET_ARRIVAL)
     {
