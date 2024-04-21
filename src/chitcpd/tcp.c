@@ -159,56 +159,69 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
     tcphdr_t *header = TCP_PACKET_HEADER(rcvd_packet);
 
-    // if(header->rst == 1)
-    // {
-    //     chilog(DEBUG, "Received a reset packet, dropping it here to avoid Inf loop, fix later");
-    //     return CHITCP_OK;
-    // }
+    if (header->rst == 1)
+    {
+        chilog(DEBUG, "Recevied a reset packet, dropping it here to avoid Inf loop, fix later");
+        return CHITCP_OK;
+    }
 
     // Universal packet handling conditions, as specified from TCP page 69 onwards :
     // (def check number conversions here)
-    // FIXME: This code sets variable acceptable to = 0 for a perfectly fine packet 
-    // if (tcp_data->RCV_WND == 0)
-    // {
-    //     if (SEG_LEN(rcvd_packet) == 0)
-    //     {
-    //         if (SEG_SEQ(rcvd_packet) != tcp_data->RCV_NXT)
-    //         {
-    //             acceptable = 0;
-    //         }
-    //     }
-    //     else
-    //     {
-    //         if ((tcp_data->RCV_NXT > SEG_SEQ(rcvd_packet)) || (SEG_SEQ(rcvd_packet) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND)))
-    //         {
-    //             acceptable = 0;
-    //         }
-    //     }
-    // }
-    // else if (tcp_data->RCV_WND > 0)
-    // {
-    //     if (SEG_LEN(rcvd_packet) == 0)
-    //     {
-    //         acceptable = 0;
-    //     }
-    //     else
-    //     {
-    //         if (((tcp_data->RCV_NXT > (SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet) - 1)) || ((SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet) - 1) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND))) && 
-    //         ((tcp_data->RCV_NXT > SEG_SEQ(rcvd_packet)) || (SEG_SEQ(rcvd_packet) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND))))
-    //         {
-    //             acceptable = 0;
-    //         }
-    //     }
-    // }
-    // if (header->syn == 1)
-    // {
-    //     // FIX LATER: if syn is "in the window," set acceptable to 0 and do much more
-    //     // Look at page 71 for guidance
-    // }
-    // if (header->ack == 0)
-    // {
-    //     acceptable = 0;
-    // }
+    if ((tcp_state != CLOSED) && (tcp_state != LISTEN) && (tcp_state != SYN_SENT))
+    {
+        if (tcp_data->RCV_WND == 0)
+        {
+            chilog(DEBUG, "PACKET HANDLING: wndlen == 0");
+            chilog(DEBUG, "PACKET HANDLING: RCV_WND = %d", tcp_data->RCV_WND);
+            if (SEG_LEN(rcvd_packet) == 0)
+            {
+                if (SEG_SEQ(rcvd_packet) != tcp_data->RCV_NXT)
+                {
+                    acceptable = 0;
+                    chilog(DEBUG, "PACKET HANDLING: wndlen == 0, seglen == 0, not acceptable");
+                }
+            }
+            else
+            {
+                // wnd = 0, seg > 0, not acceptable
+                acceptable = 0;
+                chilog(DEBUG, "PACKET HANDLING: wndlen == 0, seglen > 0, not acceptable");
+            }
+
+        }
+        else if (tcp_data->RCV_WND > 0)
+        {
+            chilog(DEBUG, "PACKET HANDLING: wndlen > 0");
+            if (SEG_LEN(rcvd_packet) == 0)
+            {
+                if ((tcp_data->RCV_NXT > SEG_SEQ(rcvd_packet)) || (SEG_SEQ(rcvd_packet) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND)))
+                {
+                    acceptable = 0;
+                    chilog(DEBUG, "PACKET HANDLING: wndlen == 0, seglen > 0, not acceptable");
+                }
+            }
+            else
+            {
+                if (((tcp_data->RCV_NXT > (SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet) - 1)) || ((SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet) - 1) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND))) && 
+                ((tcp_data->RCV_NXT > SEG_SEQ(rcvd_packet)) || (SEG_SEQ(rcvd_packet) >= (tcp_data->RCV_NXT + tcp_data->RCV_WND))))
+                {
+                    chilog(DEBUG, "PACKET HANDLING: wndlen > 0, seglen > 0, not acceptable");
+                    acceptable = 0;
+                }
+            }
+        }
+        if (header->syn == 1)
+        {
+            // FIX LATER: if syn is "in the window," set acceptable to 0 and do much more
+            // Look at page 71 for guidance
+        }
+        if (header->ack == 0)
+        {
+            acceptable = 0;
+            chilog(DEBUG, "PACKET HANDLING: ack == 0 not acceptable");
+            // why doesn't this correlate to page 72 request?
+        }
+    }
 
     // Individualistic handling based on state :
     if (acceptable)
