@@ -98,8 +98,8 @@ typedef struct single_timer
     // if not active, timeout should be set to 0
     uint64_t timeout;
 
-    /* Start time is the start time of a single timer. This value can be updated. */
-    struct timespec start_time_one;
+    /* End time is the absolute time that the timespec is set + the timeout time */
+    struct timespec end_time;
 
     /* Callback function to call when the timer expires */
     // if not active, callback should be set to NULL
@@ -121,6 +121,7 @@ typedef struct multi_timer
 
     pthread_mutex_t mt_mutex;
     pthread_cond_t condvar;
+    int state;
     pthread_t thread;
 
     struct timespec start_time;
