@@ -212,19 +212,20 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         }
         if (header->syn == 1)
         {
-            // FIX LATER: if syn is "in the window," set acceptable to 0 and do much more
-            if SND.NXT =< SEG.SYN < SND.NXT+SND.WND 
+            // FIX LATER: if syn (which should == ISS) is "in the window," set acceptable to 0 and do much more
+            if (tcp_data->SND_NXT <= tcp_data->ISS < tcp_data->SND_NXT+tcp_data->SND_WND)
             {
                 chilog(DEBUG, "SYN found in window");
 
                 // Step #1: All outstanding RECEIVES and SENDS are met with reset segments
+                circular_buffer_close(&tcp_data->send);
 
                 // Step #2: Flush the segment queue completely empty
                 pthread_mutex_lock(&(tcp_data->lock_pending_packets));
                 if (tcp_data->pending_packets) 
                 {
                     // flush pending packet list
-                    chitcp_packet_list_destroy(tcp_data->pending_packets);
+                    chitcp_packet_list_destroy(&tcp_data->pending_packets);
                 }
                 pthread_mutex_unlock(&(tcp_data->lock_pending_packets));
 
@@ -245,8 +246,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 // Step #4: Update to CLOSED state
                 chitcpd_update_tcp_state(si, entry, CLOSED);
                 // Step #5: Delete the Transmission Control Block
-                free(tcp_data);
-
+                circular_buffer_free(&tcp_data->send);
+                circular_buffer_free(&tcp_data->recv);
+                // etc...
+                
             }
         }
         if (header->ack == 0)
@@ -407,27 +410,45 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         else if (tcp_state == FIN_WAIT_1)
         {
             /* Awaits implementation */
+
+            // Do same thing as in established state processing, plus
+            // if our FIN is now acknowledged then enter FIN-WAIT-2 and continue processing in that state.
         }
         else if (tcp_state == FIN_WAIT_2)
         {
             /* Awaits implementation */
+
+            // Do same thing as in established state processing, plus if the retransmission queue is empty, 
+            // the user's CLOSE can be acknowledged ("ok") but do not delete the TCB.
         }
         else if (tcp_state == CLOSE_WAIT)
         {
             /* Awaits implementation */
+
+            // Do same thing as in established state processing.
         }
         else if (tcp_state == CLOSING)
         {
             /* Awaits implementation */
+
+            // Do same thing as in established state processing, plus if the ACK acknowledges 
+            // our FIN then enter the TIME-WAIT state, otherwise ignore the segment.
         }
         else if (tcp_state == LAST_ACK)
         {
             /* Awaits implementation */
+
+            // The only thing that can arrive in this state is an acknowledgment of our FIN.  
+            // If our FIN is now acknowledged, delete the TCB, enter the CLOSED state, and return.
+
         }
     }
 
     if (!acceptable)
     {
+        // This would be how we send a reset packet, although this is unnecessary for chiTCP.
+        // Will keep this here to use "acceptable" as a general catcher of correct implementation 
+        // in packet handling.
         tcp_packet_t *rst_packet = calloc(1, sizeof(tcp_packet_t));
         tcphdr_t *rst_header;
         chitcpd_tcp_packet_create(entry, rst_packet, NULL, 0);
@@ -596,19 +617,21 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
 
         // Only commence CLOSING if the send buffer is empty.
         // Will have to check the tcp_data->closing bool in other parts of the code.
-        if circular_buffer_count(tcp_data->send) == 0
+        if (circular_buffer_count(&tcp_data->send) == 0)
+        {
             tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
             tcphdr_t *fin_header;
             chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
             fin_header = TCP_PACKET_HEADER(fin_packet);
             
             /* Fill in header fields */
-            header->fin = 1;
+            fin_header->fin = 1;
 
             // Send SYN packet (1st packet in 3-way handshake)
             chitcpd_send_tcp_packet(si, entry, fin_packet);
             // Update the state of the connection to FIN_WAIT_1
             chitcpd_update_tcp_state(si, entry, FIN_WAIT_1);
+        }
     }
     else if (event == TIMEOUT_RTX)
     {
@@ -681,19 +704,21 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
 
         // Only commence CLOSING if the send buffer is empty.
         // Will have to check the tcp_data->closing bool in other parts of the code.
-        if circular_buffer_count(tcp_data->send) == 0
+        if (circular_buffer_count(&tcp_data->send) == 0)
+        {
             tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
             tcphdr_t *fin_header;
             chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
             fin_header = TCP_PACKET_HEADER(fin_packet);
             
             /* Fill in header fields */
-            header->fin = 1;
+            fin_header->fin = 1;
 
             // Send SYN packet (1st packet in 3-way handshake)
             chitcpd_send_tcp_packet(si, entry, fin_packet);
             // Update the state of the connection to CLOSING
             chitcpd_update_tcp_state(si, entry, CLOSING);
+        }
     }
     else if (event == PACKET_ARRIVAL)
     {

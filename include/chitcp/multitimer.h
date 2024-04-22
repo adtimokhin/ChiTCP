@@ -89,6 +89,23 @@ typedef struct single_timer
 
     /* How many times has this timer timed out? */
     uint64_t num_timeouts;
+
+    // Strategy: We will make the active timers into a doubly linked list
+    single_timer_t *prev;
+    single_timer_t *next;
+
+    /* Timeout value in nanoseconds */
+    // if not active, timeout should be set to 0
+    uint64_t timeout;
+
+    /* Start time is the start time of a single timer. This value can be updated. */
+    struct timespec start_time_one;
+
+    /* Callback function to call when the timer expires */
+    // if not active, callback should be set to NULL
+    mt_callback_func callback;
+    void *callback_args;
+
 } single_timer_t;
 
 
@@ -96,6 +113,18 @@ typedef struct single_timer
 typedef struct multi_timer
 {
     /* Add fields here */
+    uint16_t num_timers;
+    // timers is a chronological array containing all timers, active or passive (make sure this is correct array setup)
+    single_timer_t *timers;
+    // active_timers is a linked list containing all active timers, ordered by soonest to expire
+    single_timer_t *active_timers;
+
+    pthread_mutex_t mt_mutex;
+    pthread_cond_t condvar;
+    pthread_t thread;
+
+    struct timespec start_time;
+
 } multi_timer_t;
 
 
