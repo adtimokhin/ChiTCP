@@ -429,12 +429,46 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         }
         else if (tcp_state == FIN_WAIT_1)
         {
-            /* Awaits implementation */
+            // If we enter here we are guaranteed that we have received an ACK
 
             // Do same thing as in established state processing, plus
             // if our FIN is now acknowledged then enter FIN-WAIT-2 and continue processing in that state.
+            
+            // We need to check whether we have received a FIN packet
+            tcphdr_t * rcvd_header = TCP_PACKET_HEADER(rcvd_packet);
 
-            chitcpd_update_tcp_state(si, entry, FIN_WAIT_2);
+            if(rcvd_header->fin == 1)
+            {
+                // We will be moving to CLOSING state and sending an ACK
+                chilog(DEBUG, "Received a FIN packet");
+
+                // Updating tcp_data values
+                tcp_data->RCV_NXT = tcp_data->RCV_NXT + 1;
+                tcp_data->SND_UNA = SEG_ACK(rcvd_packet) + 1; // We need to add 1 to the ACK number 
+
+                // Construct ACK packet to send together
+                tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
+
+                chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
+                /* Get pointer to header */
+                tcphdr_t *send_header = TCP_PACKET_HEADER(send_packet);
+                /* Fill in header fields based on received packet */
+                send_header->seq = chitcp_htonl(tcp_data->SND_UNA);
+                send_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
+                send_header->win = chitcp_htons(tcp_data->RCV_WND);
+
+                // flags
+                send_header->ack = 1;
+
+                // Send the send_packet off to the peer socket
+                chitcpd_send_tcp_packet(si, entry, send_packet);
+
+                // Update the state of the connection to CLOSING
+                chitcpd_update_tcp_state(si, entry, CLOSING);
+            }else{
+                // If we have not received a FIN packet, we will just update the state to FIN_WAIT_2
+                chitcpd_update_tcp_state(si, entry, FIN_WAIT_2);
+            }
         }
         else if (tcp_state == FIN_WAIT_2)
         {
@@ -473,6 +507,9 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 // Update the state of the connection to TIME_WAIT
                 chitcpd_update_tcp_state(si, entry, TIME_WAIT);
 
+
+                // TODO: Ask on Ed how do we handle the timeout to change the state to CLOSED
+
                 // In some time we will update this state to CLOSED
                 chitcpd_update_tcp_state(si, entry, CLOSED);
             }
@@ -483,10 +520,18 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         }
         else if (tcp_state == CLOSING)
         {
-            /* Awaits implementation */
-
             // Do same thing as in established state processing, plus if the ACK acknowledges 
             // our FIN then enter the TIME-WAIT state, otherwise ignore the segment.
+
+            // If we are here then we have received an ACK
+            // Simply set the state to TIME_WAIT
+
+            chitcpd_update_tcp_state(si, entry, TIME_WAIT);
+
+            // TODO: Ask on Ed how do we handle the timeout to change the state to CLOSED
+
+            // In some time we will update this state to CLOSED
+            chitcpd_update_tcp_state(si, entry, CLOSED);
         }
         else if (tcp_state == LAST_ACK)
         {
