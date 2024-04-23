@@ -316,6 +316,15 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         {
             if (header->ack == 1)
             {
+
+                // Update the fields
+                // for sending
+                tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+                tcp_data->SND_WND = SEG_WND(rcvd_packet);
+
+                // for receiving
+                tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet);   
+
                 // Only action needed is to change state of connection.
                 chitcpd_update_tcp_state(si, entry, ESTABLISHED);
             } 
@@ -342,7 +351,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
                     // for receiving
                     tcp_data->IRS = SEG_SEQ(rcvd_packet);
-                    tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + 1;
+                    tcp_data->RCV_NXT = tcp_data->IRS + 1;
 
                     // Construct ACK packet to send together
                     tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
