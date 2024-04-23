@@ -374,11 +374,11 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         {
 
             // FIXME: For now, we will drop the message if it has no payload
-            if (SEG_LEN(rcvd_packet) == 0)
-            {
-                chilog(DEBUG, "Received a packet with no payload. Dropping it.");
-                return CHITCP_OK;
-            }
+            // if (SEG_LEN(rcvd_packet) == 0)
+            // {
+            //     chilog(DEBUG, "Received a packet with no payload. Dropping it.");
+            //     return CHITCP_OK;
+            // }
 
             // We received a packet in the ESTABLISHED state.
             // We will be sending an ACK packet back to the sender.
@@ -403,9 +403,20 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             // flags
             send_header->ack = 1;
-
+           
             // Send the send_packet off to the peer socket
             chitcpd_send_tcp_packet(si, entry, send_packet);
+
+
+            // checking flags on the received packet
+            tcphdr_t * rcvd_header = TCP_PACKET_HEADER(rcvd_packet);
+            if(rcvd_header->fin == 1)
+            {
+                chilog(DEBUG, "Received a FIN packet");
+                // Update the state of the connection to CLOSE_WAIT
+                chitcpd_update_tcp_state(si, entry, CLOSE_WAIT);
+            }
+
         }
         else if (tcp_state == FIN_WAIT_1)
         {
@@ -413,6 +424,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             // Do same thing as in established state processing, plus
             // if our FIN is now acknowledged then enter FIN-WAIT-2 and continue processing in that state.
+
+            chitcpd_update_tcp_state(si, entry, FIN_WAIT_2);
         }
         else if (tcp_state == FIN_WAIT_2)
         {
@@ -420,12 +433,44 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             // Do same thing as in established state processing, plus if the retransmission queue is empty, 
             // the user's CLOSE can be acknowledged ("ok") but do not delete the TCB.
+
+            // checking flags on the received packet
+            tcphdr_t * rcvd_header = TCP_PACKET_HEADER(rcvd_packet);
+            if(rcvd_header->fin == 1)
+            {
+                chilog(DEBUG, "Received a FIN packet");
+
+                // Updating tcp_data values
+                tcp_data->RCV_NXT = tcp_data->RCV_NXT + 1;
+                tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+
+                // Construct ACK packet to send together
+                tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
+
+                chitcpd_tcp_packet_create(entry, send_packet, NULL, 0);
+                /* Get pointer to header */
+                tcphdr_t *send_header = TCP_PACKET_HEADER(send_packet);
+                /* Fill in header fields based on received packet */
+                send_header->seq = chitcp_htonl(tcp_data->SND_UNA);
+                send_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
+                send_header->win = chitcp_htons(tcp_data->RCV_WND);
+
+                // flags
+                send_header->ack = 1;
+
+                // Send the send_packet off to the peer socket
+                chitcpd_send_tcp_packet(si, entry, send_packet);
+
+                // Update the state of the connection to TIME_WAIT
+                chitcpd_update_tcp_state(si, entry, TIME_WAIT);
+
+                // In some time we will update this state to CLOSED
+                chitcpd_update_tcp_state(si, entry, CLOSED);
+            }
         }
         else if (tcp_state == CLOSE_WAIT)
-        {
-            /* Awaits implementation */
+        {   
 
-            // Do same thing as in established state processing.
         }
         else if (tcp_state == CLOSING)
         {
@@ -440,28 +485,29 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             // The only thing that can arrive in this state is an acknowledgment of our FIN.  
             // If our FIN is now acknowledged, delete the TCB, enter the CLOSED state, and return.
-
+            
+            chitcpd_update_tcp_state(si, entry, CLOSED);
         }
     }
 
-    if (!acceptable)
-    {
-        // This would be how we send a reset packet, although this is unnecessary for chiTCP.
-        // Will keep this here to use "acceptable" as a general catcher of correct implementation 
-        // in packet handling.
-        tcp_packet_t *rst_packet = calloc(1, sizeof(tcp_packet_t));
-        tcphdr_t *rst_header;
-        chitcpd_tcp_packet_create(entry, rst_packet, NULL, 0);
-        rst_header = TCP_PACKET_HEADER(rst_packet);
+    // if (!acceptable)
+    // {
+    //     // This would be how we send a reset packet, although this is unnecessary for chiTCP.
+    //     // Will keep this here to use "acceptable" as a general catcher of correct implementation 
+    //     // in packet handling.
+    //     tcp_packet_t *rst_packet = calloc(1, sizeof(tcp_packet_t));
+    //     tcphdr_t *rst_header;
+    //     chitcpd_tcp_packet_create(entry, rst_packet, NULL, 0);
+    //     rst_header = TCP_PACKET_HEADER(rst_packet);
 
-        // should do conversion here?
-        rst_header->rst = 1;
-        rst_header->seq = chitcp_htonl(tcp_data->SND_NXT); 
-        rst_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT); 
-        rst_header->ack = 1; // setting the SYN flag to 1
+    //     // should do conversion here?
+    //     rst_header->rst = 1;
+    //     rst_header->seq = chitcp_htonl(tcp_data->SND_NXT); 
+    //     rst_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT); 
+    //     rst_header->ack = 1; // setting the SYN flag to 1
 
-        chitcpd_send_tcp_packet(si, entry, rst_packet);
-    }
+    //     chitcpd_send_tcp_packet(si, entry, rst_packet);
+    // }
 
     chitcp_tcp_packet_free(rcvd_packet);
     return CHITCP_OK;
@@ -623,9 +669,14 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             tcphdr_t *fin_header;
             chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
             fin_header = TCP_PACKET_HEADER(fin_packet);
+
+            fin_header->seq = chitcp_htonl(tcp_data->SND_UNA); 
+            fin_header->win = chitcp_htons(tcp_data->RCV_WND);
+            fin_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
             
             /* Fill in header fields */
             fin_header->fin = 1;
+            fin_header->ack = 1;
 
             // Send SYN packet (1st packet in 3-way handshake)
             chitcpd_send_tcp_packet(si, entry, fin_packet);
@@ -697,6 +748,30 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
 {
     if (event == APPLICATION_CLOSE)
     {
+
+                //     // TODO: Add updating the fields of the TCB
+            
+                // // Construct FIN packet to send together
+                // tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
+                // chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
+                // /* Get pointer to header */
+                // tcphdr_t *fin_header = TCP_PACKET_HEADER(fin_packet);
+                // /* Fill in header fields based on received packet */
+                // fin_header->seq = chitcp_htonl(tcp_data->SND_UNA);
+                // fin_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
+                // fin_header->win = chitcp_htons(tcp_data->RCV_WND);
+
+                // // flags
+                // fin_header->ack = 1;
+                // fin_header->fin = 1;
+
+                // // Send the send_packet off to the peer socket
+                // chitcpd_send_tcp_packet(si, entry, fin_packet);
+
+                // // Update the state of the connection to LAST_ACK
+                // chitcpd_update_tcp_state(si, entry, LAST_ACK);
+
+
         // Creating TCB and sending SYN packet to the recepient.
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
         // CLOSE has been requested, but must wait til buffer is empty to continue.
@@ -711,13 +786,19 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
             chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
             fin_header = TCP_PACKET_HEADER(fin_packet);
             
+            fin_header->seq = chitcp_htonl(tcp_data->SND_UNA);
+            fin_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
+            fin_header->win = chitcp_htons(tcp_data->RCV_WND);
+            
             /* Fill in header fields */
+            fin_header->ack = 1;
             fin_header->fin = 1;
 
-            // Send SYN packet (1st packet in 3-way handshake)
+
             chitcpd_send_tcp_packet(si, entry, fin_packet);
-            // Update the state of the connection to CLOSING
-            chitcpd_update_tcp_state(si, entry, CLOSING);
+
+            // Update the state of the connection to LAST_ACK
+            chitcpd_update_tcp_state(si, entry, LAST_ACK);
         }
     }
     else if (event == PACKET_ARRIVAL)
