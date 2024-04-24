@@ -319,7 +319,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
                 // Update the fields
                 // for sending
-                tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+                
                 tcp_data->SND_WND = SEG_WND(rcvd_packet);
 
                 // for receiving
@@ -327,6 +327,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
                 // Only action needed is to change state of connection.
                 chitcpd_update_tcp_state(si, entry, ESTABLISHED);
+
+                tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
             } 
             else 
             {
@@ -389,12 +391,11 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             
             // for sending
             tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+            tcp_data->SND_WND = SEG_WND(rcvd_packet);
 
             // for receiving
-            tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet); // TODO: Maybe we need to add +1 at the end...
-
-            // TODO: Update the window size
-
+            tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet);
+            tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
 
             // Conditions to determine whether we need to send a ACK packet back.
             tcphdr_t * rcvd_header = TCP_PACKET_HEADER(rcvd_packet);
@@ -407,6 +408,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             {
                 chilog(DEBUG, "Received a packet with no payload. Dropping it.");
                 return CHITCP_OK;
+            }else
+            {
+                // Put incoming data into receive buffer
+                circular_buffer_write(&tcp_data->recv, TCP_PAYLOAD_START(rcvd_packet), SEG_LEN(rcvd_packet), true);
             }
 
             // Construct ACK packet to send together
@@ -703,14 +708,16 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             // Update the fields of the TCB
             tcp_data->SND_NXT += data_len;
             tcp_data->SND_UNA = tcp_data->SND_NXT;
-
-            // TODO: update the window sizem
+            tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
 
             // TODO: Add a check that the window of the receiver is not full
 
             // clear the packet
             chitcp_tcp_packet_free(packet);
         }
+
+        // // free the data from the send buffer
+        // circular_buffer_free(&send_buffer);
 
     }
     else if (event == PACKET_ARRIVAL)
