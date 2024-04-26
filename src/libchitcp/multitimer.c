@@ -66,46 +66,10 @@ void reset_timer(single_timer_t *timer, multi_timer_t *mt)
     {
         timer->next->prev = timer->prev;
     }
-    // if the callback function is null, fully cancel then return
-    if (timer->callback_args == NULL)
-    {
-        chilog(DEBUG, "CALLBACK FUNC NULL");
-        timer->active = false;
-        timer->timeout = 0;
-        timer->num_timeouts++;
-        mt->resetting = false;
-        return;
-    }
-    chilog(DEBUG, "Timer cancelled");
-    // Reset the timer
-    // place timer in the active-timer linked list in order of soonest to expire based on end_time, using timespec_subtract to compare
-    single_timer_t *head = mt->active_timers;
-    if (head == NULL)
-    {
-        mt->active_timers = timer;
-    }
-    else
-    {
-        struct timespec *unneeded_result = calloc(1,sizeof(struct timespec));
-        while (head->next != NULL && timespec_subtract(unneeded_result, &timer->end_time, &head->end_time) == 0 )
-        {
-            head = head->next;
-        }
-        if (head->next == NULL)
-        {
-            head->next = timer;
-            timer->prev = head;
-        }
-        else
-        {
-            timer->next = head->next;
-            timer->prev = head;
-            head->next->prev = timer;
-            head->next = timer;
-        }
-    }
-    mt->resetting = false;
-    chilog(DEBUG, "Timer reset");
+
+    timer->active = false;
+    timer->timeout = 0;
+    timer->num_timeouts++;
     return;
 }
 
@@ -154,12 +118,7 @@ void *mt_thread_function(void *args)
             {
                 head->callback(mt, head, head->callback_args);
                 chilog(DEBUG, "THREAD FUNC: Cancel the timer -- Timeout occured.");
-                mt->resetting = true;
                 reset_timer(head, mt);
-                // while (mt->resetting == true)
-                // {
-                //     // wait for reset to finish
-                // }
             }
             else
             {
@@ -178,12 +137,7 @@ void *mt_thread_function(void *args)
                     chilog(DEBUG, "THREAD FUNC: Wokeup from timeout, call callback function and cancel it");
                     // callback function
                     head->callback(mt, head, head->callback_args);
-                    reset_timer(head, mt);
-                    // while (mt->resetting == true)
-                    // {
-                    //     // wait for reset to finish
-                    // }
-
+                    //reset_timer(head, mt);
                 } 
                 else
                 {
@@ -268,7 +222,6 @@ int mt_init(multi_timer_t *mt, uint16_t num_timers)
     mt->timers = NULL;
     mt->active_timers = NULL;
     mt->running = true;
-    mt->resetting = false;
     clock_gettime(CLOCK_REALTIME, &mt->start_time);
 
     // Make an array of single timers

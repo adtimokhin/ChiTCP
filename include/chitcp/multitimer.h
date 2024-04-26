@@ -124,8 +124,6 @@ typedef struct multi_timer
     int running;
     pthread_t thread;
 
-    int resetting;
-
     struct timespec start_time;
 
 } multi_timer_t;
