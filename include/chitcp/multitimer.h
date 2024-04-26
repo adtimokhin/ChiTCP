@@ -121,8 +121,10 @@ typedef struct multi_timer
 
     pthread_mutex_t mt_mutex;
     pthread_cond_t condvar;
-    int state;
+    int running;
     pthread_t thread;
+
+    int resetting;
 
     struct timespec start_time;
 

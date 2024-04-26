@@ -45,6 +45,70 @@
 #include "chitcp/multitimer.h"
 #include "chitcp/log.h"
 
+// helper function that manually cancels the timer and removes it from the linked list, then resets the timer and adds it back to the linked list
+// this function is used inside of a locked mutex function so we dont need to lock the mutex here
+void reset_timer(single_timer_t *timer, multi_timer_t *mt)
+{
+    // First, cancel the timer
+    chilog(DEBUG, "Resetting timer");
+
+    int should_signal = 0;
+    // Remove timer from linked list:
+    if (timer->prev == NULL)
+    {
+        mt->active_timers = timer->next;
+    }
+    else
+    {
+        timer->prev->next = timer->next;
+    }
+    if (timer->next != NULL)
+    {
+        timer->next->prev = timer->prev;
+    }
+    // if the callback function is null, fully cancel then return
+    if (timer->callback_args == NULL)
+    {
+        chilog(DEBUG, "CALLBACK FUNC NULL SO END IT ALLs");
+        timer->active = false;
+        timer->timeout = 0;
+        timer->num_timeouts++;
+        mt->resetting = false;
+        return;
+    }
+    chilog(DEBUG, "Timer cancelled");
+    // Reset the timer
+    // place timer in the active-timer linked list in order of soonest to expire based on end_time, using timespec_subtract to compare
+    single_timer_t *head = mt->active_timers;
+    if (head == NULL)
+    {
+        mt->active_timers = timer;
+    }
+    else
+    {
+        struct timespec *unneeded_result = calloc(1,sizeof(struct timespec));
+        while (head->next != NULL && timespec_subtract(unneeded_result, &timer->end_time, &head->end_time) == 0 )
+        {
+            head = head->next;
+        }
+        if (head->next == NULL)
+        {
+            head->next = timer;
+            timer->prev = head;
+        }
+        else
+        {
+            timer->next = head->next;
+            timer->prev = head;
+            head->next->prev = timer;
+            head->next = timer;
+        }
+    }
+    mt->resetting = false;
+    chilog(DEBUG, "Timer reset");
+}
+
+
 // helper function to directly add the timeout to a starttime struct timespec
 void add_nanoseconds(struct timespec *time, uint64_t nanoseconds) {
     uint64_t seconds_to_add = nanoseconds / 1000000000;
@@ -65,15 +129,23 @@ void add_nanoseconds(struct timespec *time, uint64_t nanoseconds) {
 void *mt_thread_function(void *args)
 {
     chilog(DEBUG, "Inside of function: mt_thread");
-
     multi_timer_t *mt = (multi_timer_t *) args;
     single_timer_t *head = mt->active_timers;
     struct timespec now, diff;
-    while (1)
+
+    // check that the linked list is not empty and that the head of the linked list is active 
+    chilog(DEBUG, "Locked mutex from thread function: WAITING");
+    pthread_mutex_lock(&mt->mt_mutex);
+    chilog(DEBUG, "Locked mutex from thread function: CONTINUE");
+    // make an attr in mt that says if its active or not, and make that activeness the while loop condition
+    while (mt->running == true)
     {
-        // check that the linked list is not empty and that the head of the linked list is active 
-        if (head != NULL && head->active)
+        chilog(DEBUG, "THREAD FUNC: Checking if head not null and active");
+        // 
+        head = mt->active_timers;
+        if (head != NULL)
         {
+            chilog(DEBUG, "IS NOT NULL AND ACTIVE");
             // get the current time
             clock_gettime(CLOCK_REALTIME, &now);
 
@@ -83,28 +155,60 @@ void *mt_thread_function(void *args)
             // if the difference is greater than the timeout of the head of the linked list, call the callback function
             if (diff.tv_sec >= head->timeout)
             {
+                chilog(DEBUG, "THREAD FUNC: Callback time.");
                 head->callback(mt, head, head->callback_args);
-                head->num_timeouts++;
-                head->active = false;
-                head->timeout = 0;
-                head->callback = NULL;
-                head->callback_args = NULL;
-                head = head->next;
+                chilog(DEBUG, "THREAD FUNC: Cancel the timer -- Timeout occured.");
+                mt->resetting = true;
+                reset_timer(head, mt);
+                // while (mt->resetting == true)
+                // {
+                //     // wait for reset to finish
+                // }
+
             }
             else
             {
+                chilog(DEBUG, "THREAD FUNC: Sleep for diff");
                 // sleep for the difference between the timeout and the current time
                 struct timespec sleep_time;
                 sleep_time.tv_sec = head->timeout - diff.tv_sec;
                 sleep_time.tv_nsec = head->timeout - diff.tv_nsec;
-                while (mt->state == 0)
+                // you might not need this loop if the outer loop is enough. we porbably dont need this loop or the state variable
+                chilog(DEBUG, "COND_TIMEDWAIT: BEFORE.");
+                int timeout_check = pthread_cond_timedwait(&mt->condvar, &mt->mt_mutex, &sleep_time);
+                chilog(DEBUG, "COND_TIMEWAIT: PASS");
+                if (timeout_check == ETIMEDOUT)
                 {
-                    pthread_cond_timedwait(&mt->condvar, &mt->mt_mutex, &sleep_time);
+                    chilog(DEBUG, "THREAD FUNC: Wokeup from timeout, call callback function and cancel it");
+                    // callback function
+                    head->callback(mt, head, head->callback_args);
+                    chilog(DEBUG, "THREAD FUNC: Cancel the timer -- Timeout occured.");
+                    reset_timer(head, mt);
+                    // while (mt->resetting == true)
+                    // {
+                    //     // wait for reset to finish
+                    // }
+
+                } 
+                else
+                {
+                    chilog(DEBUG, "THREAD FUNC: Wokeup from condition call");
+                    
                 }
-                mt->state = 0;
+
             }
         }
+        else
+        {
+            chilog(DEBUG, "Empty linked list, head is NULL");
+            chilog(DEBUG, "NORMAL COND WAIT: BEFORE");
+            pthread_cond_wait(&mt->condvar, &mt->mt_mutex);
+            chilog(DEBUG, "NORMAL COND WAIT: PASS");
+        }
     }
+    chilog(DEBUG, "THREAD FUNCTION ENDING: Unlocked mutex from thread function");
+    pthread_mutex_unlock(&mt->mt_mutex);
+
     return NULL;
 }
 
@@ -157,6 +261,8 @@ int timespec_subtract(struct timespec *result, struct timespec *x, struct timesp
 int mt_init(multi_timer_t *mt, uint16_t num_timers)
 {
     chilog(DEBUG, "Inside of function: mt_init");
+    
+    //mt = calloc(1, sizeof(multi_timer_t));
 
     // Check for valid multitimer
     if (mt == NULL)
@@ -168,10 +274,12 @@ int mt_init(multi_timer_t *mt, uint16_t num_timers)
     mt->num_timers = num_timers;
     mt->timers = NULL;
     mt->active_timers = NULL;
+    mt->running = true;
+    mt->resetting = false;
     clock_gettime(CLOCK_REALTIME, &mt->start_time);
 
     // Make an array of single timers
-    mt->timers = malloc(num_timers * sizeof(single_timer_t));
+    mt->timers = calloc(1,num_timers * sizeof(single_timer_t));
     if (mt->timers == NULL)
     {
         return CHITCP_ENOMEM;
@@ -188,15 +296,15 @@ int mt_init(multi_timer_t *mt, uint16_t num_timers)
         new_timer->callback_args = NULL;
     }
 
-    // Initialize the mutex and condition variable
-    mt->state = 0;
 
     int rc = pthread_mutex_init(&mt->mt_mutex, NULL);
     if (rc != 0)
     {
         return CHITCP_ETHREAD;
     }
-    
+    chilog(DEBUG, "Locked mutex from init: WAITING");
+    pthread_mutex_lock(&mt->mt_mutex);
+    chilog(DEBUG, "Locked mutex from init: CONTINUE");
     pthread_cond_init(&mt->condvar, NULL);
 
     // Create the thread for the multitimer and send it to the thread function
@@ -205,6 +313,9 @@ int mt_init(multi_timer_t *mt, uint16_t num_timers)
     {
         return CHITCP_ETHREAD;
     }
+    chilog(DEBUG, "Unlocked mutex from init");
+    pthread_mutex_unlock(&mt->mt_mutex);
+    chilog(DEBUG, "Returning from init");
 
     return CHITCP_OK;
 }
@@ -214,29 +325,36 @@ int mt_init(multi_timer_t *mt, uint16_t num_timers)
 int mt_free(multi_timer_t *mt)
 {
     chilog(DEBUG, "Inside of function: mt_free");
+    chilog(DEBUG, "Locked mutex from free: WAITING");
+    pthread_mutex_lock(&mt->mt_mutex);
+    chilog(DEBUG, "Locked mutex from free: CONTINUE");
 
     /* Free the linked list to avoid leaving nodes in memory */
-    single_timer_t *head = mt->timers;
-    single_timer_t *next = NULL;
+    single_timer_t *head = mt->active_timers;
     while (head != NULL)
     {
-        next = head->next;
+        single_timer_t *next = head->next;
         free(head);
         head = next;
     }
+    free(mt->timers);
 
-    // TODO: will ignore to fix other tests
-    // Free the mutex and condition variable
-    //pthread_mutex_destroy(&mt->mt_mutex);
-    //pthread_cond_destroy(&mt->condvar);
-    // Free the thread
+    pthread_cond_signal(&mt->condvar);
+    mt->running = false;
 
-    // TODO: will ignore to fix other tests
-    
-    //free(mt->timers);
-    //free(mt);
-    chilog(DEBUG, "Freed multitimer");
+    // dont cancel just join
+    chilog(DEBUG, "Joining thread");
+    pthread_mutex_unlock(&mt->mt_mutex);
+    pthread_join(mt->thread, NULL);
+    chilog(DEBUG, "Unlocked mutex from free");
+    pthread_mutex_destroy(&mt->mt_mutex);
+    chilog(DEBUG, "Destroyed mutex");
+    pthread_cond_destroy(&mt->condvar);
+    chilog(DEBUG, "Destroyed cond");
+   
+   // dont actually call free here, because this function acts as the free.
 
+    chilog(DEBUG, "Free was sucessful");
     return CHITCP_OK;
 }
 
@@ -245,6 +363,9 @@ int mt_free(multi_timer_t *mt)
 int mt_get_timer_by_id(multi_timer_t *mt, uint16_t id, single_timer_t **timer)
 {
     chilog(DEBUG, "Inside of function: mt_get_timer_by_id");
+    chilog(DEBUG, "Locked mutex from get_timer_by_id: WAITING");
+    pthread_mutex_lock(&mt->mt_mutex);
+    chilog(DEBUG, "Locked mutex from get_timer_by_id: CONTINUE");
 
     // iterate through the timers to find the one with the matching id
     for (int i = 0; i < mt->num_timers; i++)
@@ -252,9 +373,13 @@ int mt_get_timer_by_id(multi_timer_t *mt, uint16_t id, single_timer_t **timer)
         if (mt->timers[i].id == id)
         {
             *timer = &mt->timers[i];
+            chilog(DEBUG, "Unlocked mutex from get_timer_by_id - FOUND");
+            pthread_mutex_unlock(&mt->mt_mutex);
             return CHITCP_OK;
         }
     }
+    chilog(DEBUG, "Unlocked mutex from get_timer_by_id - NOT FOUND");
+    pthread_mutex_unlock(&mt->mt_mutex);
 
     // Timer with id not found
     return CHITCP_EINVAL;
@@ -270,12 +395,15 @@ int mt_set_timer(multi_timer_t *mt, uint16_t id, uint64_t timeout, mt_callback_f
 
     single_timer_t *timer;
     mt_get_timer_by_id(mt, id, &timer);
-    if (timer == NULL)
+
+    chilog(DEBUG, "Locked mutex from set_timer AFTER GET TIMER: WAITING");
+    pthread_mutex_lock(&mt->mt_mutex);
+    chilog(DEBUG, "Locked mutex from set_timer AFTER GET TIMER: CONTINUE");
+    if (timer == NULL || timer->active)
     {
-        return CHITCP_EINVAL;
-    }
-    if (timer->active)
-    {
+        // Timer doesn't exit or timer is already active
+        chilog(DEBUG, "Unlocked mutex from set_timer: timer not found or already active.");
+        pthread_mutex_unlock(&mt->mt_mutex);
         return CHITCP_EINVAL;
     }
 
@@ -291,11 +419,13 @@ int mt_set_timer(multi_timer_t *mt, uint16_t id, uint64_t timeout, mt_callback_f
     single_timer_t *head = mt->active_timers;
     if (head == NULL)
     {
+        chilog(DEBUG, "Empty linked list so set head to timer");
         mt->active_timers = timer;
     }
     else
     {
-        while (head->next != NULL && timespec_subtract(&head->end_time, &timer->end_time, &head->end_time))
+        struct timespec *unneeded_result = calloc(1,sizeof(struct timespec));
+        while (head->next != NULL && timespec_subtract(unneeded_result, &timer->end_time, &head->end_time) == 0 )
         {
             head = head->next;
         }
@@ -312,9 +442,15 @@ int mt_set_timer(multi_timer_t *mt, uint16_t id, uint64_t timeout, mt_callback_f
             head->next = timer;
         }
     }
-    // set state to active and wake up the thread
-    mt->state = 1;
+    chilog(DEBUG, "TIMER PLACED IN LINKED LIST");
+    if (mt->active_timers == NULL)
+    {
+        chilog(DEBUG, "Why still null?");
+    }
+    // wake up the thread
     pthread_cond_signal(&mt->condvar);
+    chilog(DEBUG, "Unlocked mutex from set_timer: timer set successfully, send signal");
+    pthread_mutex_unlock(&mt->mt_mutex);
 
     return CHITCP_OK;
 }
@@ -325,23 +461,30 @@ int mt_cancel_timer(multi_timer_t *mt, uint16_t id)
 {
     chilog(DEBUG, "Inside of function: mt_cancel_timer");
 
-    //pthread_mutex_lock(&mt->mt_mutex);
 
     single_timer_t *timer;
     mt_get_timer_by_id(mt, id, &timer);
+    // lock after to avoid nested locking issues
+    chilog(DEBUG, "Locked mutex from cancel_timer AFTER get timer: WAITING");
+    pthread_mutex_lock(&mt->mt_mutex);
+    chilog(DEBUG, "Locked mutex from cancel_timer AFTER get timer: CONTINUE");
     if (timer == NULL || !timer->active)
     {
+        chilog(DEBUG, "From cancel_timer: timer does not exist or isn't active");
+        pthread_mutex_unlock(&mt->mt_mutex);
         return CHITCP_EINVAL;
     }
     timer->active = false;
     timer->timeout = 0;
     timer->callback = NULL;
     timer->callback_args = NULL;
-
+    int should_signal = 0;
     // Remove timer from linked list:
     if (timer->prev == NULL)
     {
         mt->active_timers = timer->next;
+        // should send a signal because that was the next expiring timer 
+        should_signal = 1;
     }
     else
     {
@@ -352,10 +495,14 @@ int mt_cancel_timer(multi_timer_t *mt, uint16_t id)
         timer->next->prev = timer->prev;
     }
 
-    // set state to active and wake up the thread
-    mt->state = 1;
-    pthread_cond_signal(&mt->condvar);
-    //pthread_mutex_unlock(&mt->mt_mutex);
+    // only cond signal if that was the head of the linked list
+    if (should_signal)
+    {
+        pthread_cond_signal(&mt->condvar);
+    }
+
+    chilog(DEBUG, "Unlocked mutex from cancel_timer");
+    pthread_mutex_unlock(&mt->mt_mutex);
     // should we reset num_timeouts to 0?
     return CHITCP_OK;
 }
@@ -365,15 +512,21 @@ int mt_cancel_timer(multi_timer_t *mt, uint16_t id)
 int mt_set_timer_name(multi_timer_t *mt, uint16_t id, const char *name)
 {
     chilog(DEBUG, "Inside of function: mt_set_timer_name");
+    chilog(DEBUG, "Locked mutex from set_timer_name: WAITING");
+    pthread_mutex_lock(&mt->mt_mutex);
+    chilog(DEBUG, "Locked mutex from set_timer_name: CONTINUE");
 
     single_timer_t *timer;
     mt_get_timer_by_id(mt, id, &timer);
     if (timer == NULL)
     {
+        pthread_mutex_unlock(&mt->mt_mutex);
         return CHITCP_EINVAL;
     }
 
     strncpy(timer->name, name, sizeof(timer->name) - 1);
+    chilog(DEBUG, "Unlocked mutex from set_timer_name");
+    pthread_mutex_unlock(&mt->mt_mutex);
     return CHITCP_OK;
 }
 
