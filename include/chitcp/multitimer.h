@@ -114,7 +114,7 @@ typedef struct multi_timer
 {
     /* Add fields here */
     uint16_t num_timers;
-    // timers is a chronological array containing all timers, active or passive (make sure this is correct array setup)
+    // timers is a chronological array containing all timers, active or passive 
     single_timer_t *timers;
     // active_timers is a linked list containing all active timers, ordered by soonest to expire
     single_timer_t *active_timers;
