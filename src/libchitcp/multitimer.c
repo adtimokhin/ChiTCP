@@ -45,11 +45,11 @@
 #include "chitcp/multitimer.h"
 #include "chitcp/log.h"
 
-// helper function that manually cancels the timer and removes it from the linked list, then resets the timer and adds it back to the linked list
+// helper function that manually cancels the timer and removes it from the linked list
 // this function is used inside of a locked mutex function so we dont need to lock the mutex here
-void reset_timer(single_timer_t *timer, multi_timer_t *mt)
+void end_of_timer(single_timer_t *timer, multi_timer_t *mt)
 {
-    // First, cancel the timer
+    // Cancel the timer
     chilog(DEBUG, "Resetting timer");
 
     int should_signal = 0;
@@ -118,7 +118,7 @@ void *mt_thread_function(void *args)
             {
                 head->callback(mt, head, head->callback_args);
                 chilog(DEBUG, "THREAD FUNC: Cancel the timer -- Timeout occured.");
-                reset_timer(head, mt);
+                end_of_timer(head, mt);
             }
             else
             {
@@ -137,7 +137,6 @@ void *mt_thread_function(void *args)
                     chilog(DEBUG, "THREAD FUNC: Wokeup from timeout, call callback function and cancel it");
                     // callback function
                     head->callback(mt, head, head->callback_args);
-                    //reset_timer(head, mt);
                 } 
                 else
                 {
@@ -214,11 +213,13 @@ int mt_init(multi_timer_t *mt, uint16_t num_timers)
     // Check for valid multitimer
     if (mt == NULL)
     {
+        chilog(DEBUG, "mt is null!!!");
         return CHITCP_EINIT;
     }
 
     // Create the multitimer
     mt->num_timers = num_timers;
+    chilog(DEBUG, "Number of timers: %i", num_timers);
     mt->timers = NULL;
     mt->active_timers = NULL;
     mt->running = true;
@@ -317,6 +318,7 @@ int mt_get_timer_by_id(multi_timer_t *mt, uint16_t id, single_timer_t **timer)
     pthread_mutex_unlock(&mt->mt_mutex);
 
     // Timer with id not found
+    chilog(DEBUG, "Timer with id not found");
     return CHITCP_EINVAL;
 }
 

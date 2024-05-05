@@ -115,6 +115,18 @@ static inline char *tcp_event_str (tcp_event_type_t evt)
     return tcp_event_type_names[evt-1];
 }
 
+// struct for the retransmission queue which will be used to store packets that need to be retransmitted
+// the list will be ordered by earliest sent_time as we add to rts_queue chronologically
+typedef struct retransmission_queue
+{
+    tcp_packet_t *packet;
+    struct timespec sent_time;
+
+    struct retransmission_queue *next;
+    struct retransmission_queue *prev;
+
+    bool was_resent;
+} retransmission_queue_t;
 
 /* TCP data. Roughly corresponds to the variables and buffers
  * one would expect in a Transmission Control Block (as
@@ -145,6 +157,22 @@ typedef struct tcp_data
 
     /* Has a CLOSE been requested on this socket? */
     bool_t closing;
+
+    /* Multitimer */
+    multi_timer_t *multitimer;
+
+    /* Retransmission queue + timeout */
+    retransmission_queue_t *rts_queue;
+    int first_rts;
+    uint64_t RTO;
+    uint64_t SRTT;
+    uint64_t RTTVAR;
+
+    /* Persist timer data */
+    bool has_previously_expired;
+    tcp_packet_t *persist_packet_to_resend;
+
+
 } tcp_data_t;
 
 #endif /* TCP_H_ */
