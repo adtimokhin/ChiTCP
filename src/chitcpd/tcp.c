@@ -97,6 +97,7 @@
 #include "tcp.h"
 #include <stdlib.h>
 #include <string.h>
+#include<unistd.h>
 
 
 
@@ -386,16 +387,6 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             // FIXME: For now, we will drop the message if it has no payload
 
-            // We received a packet in the ESTABLISHED state.
-            // We will be sending an ACK packet back to the sender.
-            
-            // for sending
-            tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
-            tcp_data->SND_WND = SEG_WND(rcvd_packet);
-
-            // for receiving
-            tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet);
-            tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
 
             // Conditions to determine whether we need to send a ACK packet back.
             tcphdr_t * rcvd_header = TCP_PACKET_HEADER(rcvd_packet);
@@ -412,7 +403,20 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             {
                 // Put incoming data into receive buffer
                 circular_buffer_write(&tcp_data->recv, TCP_PAYLOAD_START(rcvd_packet), SEG_LEN(rcvd_packet), true);
+
+                chilog(DEBUG, "Adding data to buffer. Currently effective window size is: %d bytes", circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv));
             }
+
+            // We received a packet in the ESTABLISHED state.
+            // We will be sending an ACK packet back to the sender.
+            
+            // for sending
+            tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+            tcp_data->SND_WND = SEG_WND(rcvd_packet);
+
+            // for receiving
+            tcp_data->RCV_NXT = SEG_SEQ(rcvd_packet) + SEG_LEN(rcvd_packet);
+            tcp_data->RCV_WND = circular_buffer_available(&tcp_data->recv);
 
             // Construct ACK packet to send together
             tcp_packet_t *send_packet = calloc(1, sizeof(tcp_packet_t));
@@ -701,16 +705,36 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             // flags
             header->ack = 1;
 
+            // log messages about the variables needed to calculate the effective window size
+            chilog(DEBUG, "SND_WND: %d", tcp_data->SND_WND);
+            chilog(DEBUG, "SND_NXT: %d", tcp_data->SND_NXT);
+            chilog(DEBUG, "SND_UNA: %d", tcp_data->SND_UNA);
+
+            unsigned int effective_rcv_window_size = tcp_data->SND_WND - (tcp_data->SND_NXT - tcp_data->SND_UNA);
+            unsigned int packet_size = data_len;
+
+            chilog(DEBUG, "Effective window size: %d", effective_rcv_window_size);
+            chilog(DEBUG, "Packet size: %d", packet_size);
+
+            // If the effective window size is less than the packet size, we need to wait until the window is open
+            while(effective_rcv_window_size < packet_size)
+            {
+                // TODO: This is a very naive way of waiting. We should use a condition variable here.
+                chilog(DEBUG, "Effective window size is less than packet size. Waiting...");
+                sleep(1);
+                effective_rcv_window_size = tcp_data->SND_WND - (tcp_data->SND_NXT - tcp_data->SND_UNA);
+                chilog(DEBUG, "Effective window size: %d", effective_rcv_window_size);
+            }
+
+            chilog(DEBUG, "Effective window size is greater than packet size. Sending packet.");
+
             // Send the packet
             chitcpd_send_tcp_packet(si, entry, packet);
 
-
             // Update the fields of the TCB
             tcp_data->SND_NXT += data_len;
-            tcp_data->SND_UNA = tcp_data->SND_NXT;
+            // tcp_data->SND_UNA = tcp_data->SND_NXT;
             tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
-
-            // TODO: Add a check that the window of the receiver is not full
 
             // clear the packet
             chitcp_tcp_packet_free(packet);
