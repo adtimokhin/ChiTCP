@@ -691,10 +691,31 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         else if (tcp_state == ESTABLISHED) 
         {
 
-            // FIXME: For now, we will drop the message if it has no payload
-
             // We received a packet in the ESTABLISHED state.
             // We will be sending an ACK packet back to the sender.
+
+            // We begin by checking the sequence number of the received packet.
+            // If the sequence number is not what we expect, we will drop the packet.
+            // If the sequence number is what we expect, we will process the packet and send an ACK.
+
+            // Check if the sequence number is what we expect
+            if (SEG_SEQ(rcvd_packet) != tcp_data->RCV_NXT)
+            {
+                // A note: This approach practically does the following:
+                // After getting a packet out of order, it will be added to the end of the same queue we dequeued it from.
+                // This approach is not the best in terms of performance, but it is the simplest to implement.
+                chilog(DEBUG, "Received packet with unexpected sequence number. Adding it to pending packets.");
+
+                // Note: for now we will add these in no particular order to the list. Later that will be changed
+                pthread_mutex_lock(&(tcp_data->lock_pending_packets));
+                chitcp_packet_list_append(&tcp_data->pending_packets, rcvd_packet);
+                pthread_mutex_unlock(&(tcp_data->lock_pending_packets));
+
+                // For debugging purposes, print the contents of the pending packets list. Print the size of the list.
+                chilog(DEBUG, "Size of pending packets list: %d", chitcp_packet_list_size(tcp_data->pending_packets));
+
+                return CHITCP_OK;
+            }
             
             // for sending
             tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
@@ -735,7 +756,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             send_header->ack = 1;
            
             // Send the send_packet off to the peer socket
-            chitcpd_send_tcp_packet(si, entry, send_packet); // TODO: Uncomment this later. Commented for testing half_duplex transmissions
+            chitcpd_send_tcp_packet(si, entry, send_packet);
 
             // Handle retransmission queue: 
             // Remove acknowledged packets from the retransmission queue
