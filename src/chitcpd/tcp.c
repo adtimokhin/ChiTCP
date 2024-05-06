@@ -1,3 +1,4 @@
+
 /*
  *  chiTCP - A simple, testable TCP stack
  *
@@ -730,10 +731,31 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         else if (tcp_state == ESTABLISHED) 
         {
 
-            // FIXME: For now, we will drop the message if it has no payload
-
             // We received a packet in the ESTABLISHED state.
             // We will be sending an ACK packet back to the sender.
+
+            // We begin by checking the sequence number of the received packet.
+            // If the sequence number is not what we expect, we will drop the packet.
+            // If the sequence number is what we expect, we will process the packet and send an ACK.
+
+            // Check if the sequence number is what we expect
+            if (SEG_SEQ(rcvd_packet) != tcp_data->RCV_NXT)
+            {
+                // A note: This approach practically does the following:
+                // After getting a packet out of order, it will be added to the end of the same queue we dequeued it from.
+                // This approach is not the best in terms of performance, but it is the simplest to implement.
+                chilog(DEBUG, "Received packet with unexpected sequence number. Adding it to pending packets.");
+
+                // Note: for now we will add these in no particular order to the list. Later that will be changed
+                pthread_mutex_lock(&(tcp_data->lock_pending_packets));
+                chitcp_packet_list_append(&tcp_data->pending_packets, rcvd_packet);
+                pthread_mutex_unlock(&(tcp_data->lock_pending_packets));
+
+                // For debugging purposes, print the contents of the pending packets list. Print the size of the list.
+                chilog(DEBUG, "Size of pending packets list: %d", chitcp_packet_list_size(tcp_data->pending_packets));
+
+                return CHITCP_OK;
+            }
             
             // for sending
             tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
@@ -1038,12 +1060,29 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
         uint8_t *data = calloc(1, TCP_MSS);
         uint32_t mss_size = TCP_MSS;
         bool_t block = true;
+        // logging circular_buffer_available(&send_buffer)
+        chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&send_buffer));
         // Read the data from the send buffer at chunks of MSS size until the buffer is empty.
         while(circular_buffer_count(&send_buffer) > 0)
         {
+            chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&send_buffer));
             int data_len = circular_buffer_read(&send_buffer, data, mss_size, block);
 
             chilog(DEBUG, "Read some data from the send buffer: %d", data_len);
+            int effective_window = tcp_data->SND_WND - (tcp_data->SND_NXT - tcp_data->SND_UNA);
+
+            // For testing purposes, print the size of effective send window
+            chilog(DEBUG, "Effective send window size: %d", effective_window);
+
+
+            // Check if the data to be sent is greater than the effective window size
+            // if (data_len >= effective_window)
+            // {
+            //     chilog(DEBUG, "Data to be sent is greater than the effective window size. Dropping the data.");
+            //     // we will not drop the data, but rather add it to the 
+            //     break;
+            // }
+
             int final_count = circular_buffer_count(&send_buffer);            
 
             // Construct a packet
@@ -1061,11 +1100,13 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             // flags
             header->ack = 1;
 
+            
+
             // Send the packet
             chitcpd_send_tcp_packet(si, entry, packet);
             rts_add(si, entry, event, packet);
 
-            // ask sasha for help with this part
+            // ask Sasha for help with this part
             // make a copy of the packet to add to the retransmission queue
             // tcp_packet_t *packet_copy = calloc(1, sizeof(tcp_packet_t));
             // memcpy(packet_copy, packet, sizeof(tcp_packet_t));
@@ -1081,7 +1122,7 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
 
             // Update the fields of the TCB
             tcp_data->SND_NXT += data_len;
-            tcp_data->SND_UNA = tcp_data->SND_NXT;
+            // tcp_data->SND_UNA += data_len;
             tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
 
             // TODO: Add a check that the window of the receiver is not full
@@ -1091,8 +1132,7 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             // do not free until it leaves RTS 
         }
 
-        // // free the data from the send buffer
-        // circular_buffer_free(&send_buffer);
+
 
     }
     else if (event == PACKET_ARRIVAL)
