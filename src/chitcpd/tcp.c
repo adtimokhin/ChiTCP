@@ -98,6 +98,7 @@
 #include "tcp.h"
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 // Constants for managing the two timers in assignment 2B.
 int NUM_TIMERS = 2;
@@ -435,6 +436,68 @@ int chitcpd_pst_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
         mt_set_timer(tcp_data->multitimer,PROBE_TIMER,200 * MILLISECOND, default_callback, args);
         return CHITCP_OK;
     }
+}
+
+
+int chitcpd_tcp_send_from_buffer_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event) {
+    tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+    //circular_buffer_t send_buffer = tcp_data->send;
+
+    // int init_count = circular_buffer_count(&tcp_data->send);
+    // Get the data from the send buffer
+    uint8_t *data = calloc(1, TCP_MSS);
+    uint32_t mss_size = TCP_MSS;
+    bool_t block = false;
+
+    chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
+    // Read the data from the send buffer at chunks of MSS size until the buffer is empty.
+    //store the circular_buffer_count(&tcp_data->send))
+    // store circular_buffer_count(&tcp_data->send) in a var
+    int starting_count = circular_buffer_count(&tcp_data->send);
+    // once logic works correctly, we should read the min of mss_size and data len size
+
+    while(starting_count > 0)
+    {
+        int effective_window = tcp_data->SND_WND - (tcp_data->SND_NXT - tcp_data->SND_UNA);
+        // int min_size = fmin(starting_count, effective_window);
+        chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
+        int data_len = circular_buffer_read(&tcp_data->send, data, mss_size, block);
+
+        // decrement the count of the send buffer
+        starting_count = starting_count - data_len;
+        
+        int final_count = circular_buffer_count(&tcp_data->send);         
+        chilog(DEBUG, "Size of the send buffer after reading data: %d", final_count);   
+
+        chilog(DEBUG, "Read some data from the send buffer: %d", data_len);
+
+        // For testing purposes, print the size of effective send window
+        chilog(DEBUG, "Effective send window size: %d", effective_window);
+
+        // Construct a packet
+        tcp_packet_t *packet = calloc(1, sizeof(tcp_packet_t));
+        chitcpd_tcp_packet_create(entry, packet, data, data_len);
+
+        // Get the header
+        tcphdr_t *header = TCP_PACKET_HEADER(packet);
+
+        // Fill in the header fields
+        header->seq = chitcp_htonl(tcp_data->SND_NXT);
+        header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
+        header->win = chitcp_htons(tcp_data->RCV_WND);
+        header->ack = 1;
+
+        // Send the packet
+        chitcpd_send_tcp_packet(si, entry, packet);
+        rts_add(si, entry, event, packet);
+        
+
+        // Update the fields of the TCB
+        tcp_data->SND_NXT += data_len;
+        // tcp_data->SND_UNA += data_len;
+        tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
+    }
+    chilog(DEBUG, "While loop exited, Size of the send buffer after sending data: %d", circular_buffer_count(&tcp_data->send));
 }
 
 
@@ -949,6 +1012,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
     // }
     
     chitcp_tcp_packet_free(rcvd_packet);
+    chitcpd_tcp_send_from_buffer_helper(si, entry, event);
     return CHITCP_OK;
 }
 
@@ -1052,56 +1116,7 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
 {
     if (event == APPLICATION_SEND)
     {
-        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-        //circular_buffer_t send_buffer = tcp_data->send;
-
-        int init_count = circular_buffer_count(&tcp_data->send);
-        // Get the data from the send buffer
-        uint8_t *data = calloc(1, TCP_MSS);
-        uint32_t mss_size = TCP_MSS;
-        bool_t block = false;
-
-        chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
-        // Read the data from the send buffer at chunks of MSS size until the buffer is empty.
-        while(circular_buffer_count(&tcp_data->send) > 0)
-        {
-            chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
-            int data_len = circular_buffer_read(&tcp_data->send, data, mss_size, block);
-            
-            int final_count = circular_buffer_count(&tcp_data->send);         
-            chilog(DEBUG, "Size of the send buffer after reading data: %d", final_count);   
-
-            chilog(DEBUG, "Read some data from the send buffer: %d", data_len);
-            int effective_window = tcp_data->SND_WND - (tcp_data->SND_NXT - tcp_data->SND_UNA);
-
-            // For testing purposes, print the size of effective send window
-            chilog(DEBUG, "Effective send window size: %d", effective_window);
-
-            // Construct a packet
-            tcp_packet_t *packet = calloc(1, sizeof(tcp_packet_t));
-            chitcpd_tcp_packet_create(entry, packet, data, data_len);
-
-            // Get the header
-            tcphdr_t *header = TCP_PACKET_HEADER(packet);
-
-            // Fill in the header fields
-            header->seq = chitcp_htonl(tcp_data->SND_NXT);
-            header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
-            header->win = chitcp_htons(tcp_data->RCV_WND);
-            header->ack = 1;
-
-            // Send the packet
-            chitcpd_send_tcp_packet(si, entry, packet);
-            rts_add(si, entry, event, packet);
-            
-
-            // Update the fields of the TCB
-            tcp_data->SND_NXT += data_len;
-            // tcp_data->SND_UNA += data_len;
-            tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
-        }
-        chilog(DEBUG, "While loop exited, Size of the send buffer after sending data: %d", circular_buffer_count(&tcp_data->send));
-
+        chitcpd_tcp_send_from_buffer_helper(si, entry, event);
     }
     else if (event == PACKET_ARRIVAL)
     {
@@ -1110,6 +1125,10 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
     else if (event == APPLICATION_RECEIVE)
     {
         /* Your code goes here */
+        // update RCVD_WND
+        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        tcp_data->RCV_WND = circular_buffer_available(&tcp_data->recv);
+        
     }
     else if (event == APPLICATION_CLOSE)
     {
@@ -1164,7 +1183,9 @@ int chitcpd_tcp_state_handle_FIN_WAIT_1(serverinfo_t *si, chisocketentry_t *entr
     }
     else if (event == APPLICATION_RECEIVE)
     {
-        /* Your code goes here */
+        // update RCVD_WND
+        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        tcp_data->RCV_WND = circular_buffer_available(&tcp_data->recv);
     }
     else if (event == TIMEOUT_RTX)
     {
@@ -1190,6 +1211,9 @@ int chitcpd_tcp_state_handle_FIN_WAIT_2(serverinfo_t *si, chisocketentry_t *entr
     else if (event == APPLICATION_RECEIVE)
     {
         /* Your code goes here */
+        // update RCVD_WND
+        tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        tcp_data->RCV_WND = circular_buffer_available(&tcp_data->recv);
     }
     else if (event == TIMEOUT_RTX)
     {
