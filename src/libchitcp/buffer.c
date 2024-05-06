@@ -137,6 +137,7 @@ int circular_buffer_write(circular_buffer_t *buf, uint8_t *data, uint32_t len, b
 
 int __circular_buffer_read(circular_buffer_t *buf, uint8_t *dst, uint32_t len, uint32_t offset, bool_t blocking, bool_t peeking)
 {
+
     if(len <= 0)
         return CHITCP_EINVAL;
 

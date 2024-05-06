@@ -1053,37 +1053,29 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
     if (event == APPLICATION_SEND)
     {
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-        circular_buffer_t send_buffer = tcp_data->send;
+        //circular_buffer_t send_buffer = tcp_data->send;
 
-        int init_count = circular_buffer_count(&send_buffer);
+        int init_count = circular_buffer_count(&tcp_data->send);
         // Get the data from the send buffer
         uint8_t *data = calloc(1, TCP_MSS);
         uint32_t mss_size = TCP_MSS;
-        bool_t block = true;
-        // logging circular_buffer_available(&send_buffer)
-        chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&send_buffer));
+        bool_t block = false;
+
+        chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
         // Read the data from the send buffer at chunks of MSS size until the buffer is empty.
-        while(circular_buffer_count(&send_buffer) > 0)
+        while(circular_buffer_count(&tcp_data->send) > 0)
         {
-            chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&send_buffer));
-            int data_len = circular_buffer_read(&send_buffer, data, mss_size, block);
+            chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
+            int data_len = circular_buffer_read(&tcp_data->send, data, mss_size, block);
+            
+            int final_count = circular_buffer_count(&tcp_data->send);         
+            chilog(DEBUG, "Size of the send buffer after reading data: %d", final_count);   
 
             chilog(DEBUG, "Read some data from the send buffer: %d", data_len);
             int effective_window = tcp_data->SND_WND - (tcp_data->SND_NXT - tcp_data->SND_UNA);
 
             // For testing purposes, print the size of effective send window
             chilog(DEBUG, "Effective send window size: %d", effective_window);
-
-
-            // Check if the data to be sent is greater than the effective window size
-            // if (data_len >= effective_window)
-            // {
-            //     chilog(DEBUG, "Data to be sent is greater than the effective window size. Dropping the data.");
-            //     // we will not drop the data, but rather add it to the 
-            //     break;
-            // }
-
-            int final_count = circular_buffer_count(&send_buffer);            
 
             // Construct a packet
             tcp_packet_t *packet = calloc(1, sizeof(tcp_packet_t));
@@ -1096,43 +1088,19 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             header->seq = chitcp_htonl(tcp_data->SND_NXT);
             header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
             header->win = chitcp_htons(tcp_data->RCV_WND);
-
-            // flags
             header->ack = 1;
-
-            
 
             // Send the packet
             chitcpd_send_tcp_packet(si, entry, packet);
             rts_add(si, entry, event, packet);
-
-            // ask Sasha for help with this part
-            // make a copy of the packet to add to the retransmission queue
-            // tcp_packet_t *packet_copy = calloc(1, sizeof(tcp_packet_t));
-            // memcpy(packet_copy, packet, sizeof(tcp_packet_t));
-
-            // // Add the received packet to the retransmission queue
-            // rts_add(si, entry, event
-            // // Start the RTS timer
-            // struct callback_args *args = (struct callback_args *) calloc(1,sizeof(struct callback_args));
-            // args->si = si;
-            // args->entry = entry;
-            // args->type = RETRANSMISSION;
-            // mt_set_timer(tcp_data->multitimer,RTS_TIMER,tcp_data->RTO, default_callback, args);
+            
 
             // Update the fields of the TCB
             tcp_data->SND_NXT += data_len;
             // tcp_data->SND_UNA += data_len;
             tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
-
-            // TODO: Add a check that the window of the receiver is not full
-
-            // clear the packet
-            //chitcp_tcp_packet_free(packet);
-            // do not free until it leaves RTS 
         }
-
-
+        chilog(DEBUG, "While loop exited, Size of the send buffer after sending data: %d", circular_buffer_count(&tcp_data->send));
 
     }
     else if (event == PACKET_ARRIVAL)
