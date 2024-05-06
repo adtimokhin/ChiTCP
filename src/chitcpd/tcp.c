@@ -131,6 +131,7 @@ retransmission_queue_t *rts_init()
     rts_queue->was_resent = false;
     return rts_queue;
 }
+
 // helper function that adds a packet to the retransmission queue
 void rts_add(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, tcp_packet_t *packet)
 {
@@ -139,11 +140,6 @@ void rts_add(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, 
 
     // Allocate memory for the new node
     retransmission_queue_t *new_node = calloc(1, sizeof(retransmission_queue_t));
-    // if (new_node == NULL) {
-    //     // Error handling for memory allocation failure
-    //     chilog(ERROR, "Memory allocation failed for new node");
-    //     return;
-    // }
 
     // Initialize the new node
     new_node->packet = packet;
@@ -154,11 +150,7 @@ void rts_add(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, 
     // If the queue is empty, make the new node the head of the queue
     if (tcp_data->rts_queue->packet == NULL) {
         tcp_data->rts_queue = new_node;
-        chilog(DEBUG, "Empty RTS queue!");
     } else {
-        chilog(DEBUG, "Non-empty RTS queue");
-        // print the packet's seq number and the ack number
-
         // Traverse the queue to find the last node
         retransmission_queue_t *current = tcp_data->rts_queue;
         while (current->next != NULL) {
@@ -171,7 +163,6 @@ void rts_add(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, 
     }
 
     // If timer is not set yet, we set the timer. If it is already set, mt_set_timer will simply return an error and not set the timer again.
-    chilog(DEBUG, "Setting RTS timer");
     struct callback_args *args = (struct callback_args *) calloc(1,sizeof(struct callback_args));
     args->si = si;
     args->entry = entry;
@@ -239,12 +230,9 @@ void rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t even
     struct timespec *newest_RTT_ts = malloc(sizeof(struct timespec));
 
     uint32_t ack_value = SEG_ACK(packet);
-    chilog(DEBUG, "ACK value: %d", ack_value);
 
     while (current != NULL)
     {
-        chilog(DEBUG, "Packet time");
-        chilog(DEBUG, "Packet value: %d", SEG_SEQ(current->packet) + SEG_LEN(current->packet));
         if (ack_value >= SEG_SEQ(current->packet) + SEG_LEN(current->packet)) // Check that this line does not fail. Could be source of error. Might need to be +1 of this.
         {
             chilog(DEBUG, "A packet was acknowledged and will be removed from RTS queue");
@@ -271,15 +259,6 @@ void rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t even
                     chilog(DEBUG, "RTS queue is now empty after removal");
                     tcp_data->rts_queue = rts_init();
                     // check if the RTS_QUEUE is empty
-                    if (tcp_data->rts_queue->packet == NULL)
-                    {
-                        chilog(DEBUG, "141 RTS queue is empty, no packets to remove");
-                    }
-                    else
-                    {
-                        chilog(DEBUG, "414 RTS queue is not empty, packets remain");
-                        chilog(DEBUG, "remaining rts_queue packet: %d", SEG_SEQ(tcp_data->rts_queue->packet) + SEG_LEN(tcp_data->rts_queue->packet));
-                    }
                 }
             }
 
@@ -297,12 +276,6 @@ void rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t even
             free(current);
             chilog(DEBUG, "RTS queue packet freed");
             //break;
-        }
-        else {
-            chilog(DEBUG, "Packet was not acknowledged");
-            // chilog the packet's seq number and the ack number
-            chilog(DEBUG, "-Packet seq number and seq + len: %d, %d", SEG_SEQ(current->packet), SEG_SEQ(current->packet) + SEG_LEN(current->packet));
-            chilog(DEBUG, "ack value: %d", ack_value);
         }
 
         current = current->next;
@@ -323,6 +296,8 @@ void rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t even
     free(newest_RTT_ts);
 }
 
+// function that initializes all of the data inside the tcp_data struct.
+// We added data for the multitimer, retransmission queue, and persist packet list
 void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
 {
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
@@ -347,6 +322,7 @@ void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
     tcp_data->has_previously_expired = false;
 }
 
+// function to free all of the data inside the tcp_data struct
 void tcp_data_free(serverinfo_t *si, chisocketentry_t *entry)
 {
     chilog(DEBUG, "Freeing TCP data!");
@@ -358,8 +334,6 @@ void tcp_data_free(serverinfo_t *si, chisocketentry_t *entry)
     pthread_mutex_destroy(&tcp_data->lock_pending_packets);
     pthread_cond_destroy(&tcp_data->cv_pending_packets);
 
-    /* Cleanup of additional tcp_data_t fields goes here */
-    //mt_free(tcp_data->multitimer);
 }
 
 // Call this function in case of TIMEOUT_RTX event.
@@ -377,7 +351,6 @@ int chitcpd_rts_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
     {
         chilog(DEBUG, "Resending a single packet from RTS queue");
         chitcpd_send_tcp_packet(si, entry, current->packet);
-        chilog(DEBUG, "packet was sent");
         current->was_resent = true;
         current = current->next;
     }
@@ -393,6 +366,8 @@ int chitcpd_rts_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
     return CHITCP_OK;
 }
 
+// Call this function in case of TIMEOUT_PST event.
+// This function will send a probe packet to the TCP receiver, and restart the PERSIST timer.
 int chitcpd_pst_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     chilog(DEBUG, "PERSIST TIMEOUT event helper function");
@@ -438,41 +413,31 @@ int chitcpd_pst_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
     }
 }
 
-
+// Call this function to clear out the send buffer and send all data to the receiver
 int chitcpd_tcp_send_from_buffer_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event) {
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-    //circular_buffer_t send_buffer = tcp_data->send;
 
-    // int init_count = circular_buffer_count(&tcp_data->send);
-    // Get the data from the send buffer
     uint8_t *data = calloc(1, TCP_MSS);
     uint32_t mss_size = TCP_MSS;
     bool_t block = false;
 
     chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
-    // Read the data from the send buffer at chunks of MSS size until the buffer is empty.
-    //store the circular_buffer_count(&tcp_data->send))
-    // store circular_buffer_count(&tcp_data->send) in a var
     int starting_count = circular_buffer_count(&tcp_data->send);
-    // once logic works correctly, we should read the min of mss_size and data len size
 
     while(starting_count > 0)
     {
         int effective_window = tcp_data->SND_WND - (tcp_data->SND_NXT - tcp_data->SND_UNA);
-        // int min_size = fmin(starting_count, effective_window);
-        chilog(DEBUG, "Size of the send buffer: %d", circular_buffer_count(&tcp_data->send));
+        // NOTE: theoretically, here we could use effective window, but it with 
+        // how buffer read works that causes strange timeout failure, so TA advised against it
         int data_len = circular_buffer_read(&tcp_data->send, data, mss_size, block);
 
         // decrement the count of the send buffer
         starting_count = starting_count - data_len;
         
         int final_count = circular_buffer_count(&tcp_data->send);         
-        chilog(DEBUG, "Size of the send buffer after reading data: %d", final_count);   
 
         chilog(DEBUG, "Read some data from the send buffer: %d", data_len);
-
-        // For testing purposes, print the size of effective send window
-        chilog(DEBUG, "Effective send window size: %d", effective_window);
+        chilog(DEBUG, "(Send buffer accessed)");
 
         // Construct a packet
         tcp_packet_t *packet = calloc(1, sizeof(tcp_packet_t));
@@ -505,8 +470,6 @@ int chitcpd_tcp_send_from_buffer_helper(serverinfo_t *si, chisocketentry_t *entr
 Call this function in case of packet arrival event. This function condenses general
 handling of packets for all states by checking universally binding conditionals 
 identified in RFC 793 before doing checks for individual states.
-
-When using this helper function, always check if its -1 
 */
 int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
@@ -591,7 +554,6 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         // if syn and acceptable, do much more
         if (header->syn == 1 && acceptable) // CHECK THE &&ACCEPTABLE HERE
         {
-            // FIX LATER: if syn (which should == ISS) is "in the window," set acceptable to 0 and do much more
             if (tcp_data->SND_NXT <= tcp_data->ISS < tcp_data->SND_NXT+tcp_data->SND_WND)
             {
                 chilog(DEBUG, "SYN found in window");
@@ -659,15 +621,12 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             mt_cancel_timer(tcp_data->multitimer, PROBE_TIMER);
             tcp_data->has_previously_expired = false;
         }
-        
-
 
         // when something goes wrong in one of these states, set acceptable to 1 and break.
         if (tcp_state == LISTEN)
         {
             if (header->ack==1)
             {
-                // NOTE: Make Ed post about this conditional, as it seems contradictory.
                 acceptable = 0;
             }
             else if (header->syn == 1)
@@ -842,6 +801,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             }else
             {
                 // Put incoming data into receive buffer
+                chilog(DEBUG, "Received a packet with payload. Adding it to receive buffer.");
                 circular_buffer_write(&tcp_data->recv, TCP_PAYLOAD_START(rcvd_packet), SEG_LEN(rcvd_packet), true);
             }
 
@@ -950,16 +910,13 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 // Update the state of the connection to TIME_WAIT
                 chitcpd_update_tcp_state(si, entry, TIME_WAIT);
 
-
-                // TODO: Ask on Ed how do we handle the timeout to change the state to CLOSED
-
                 // In some time we will update this state to CLOSED
                 chitcpd_update_tcp_state(si, entry, CLOSED);
             }
         }
         else if (tcp_state == CLOSE_WAIT)
         {   
-
+            // no need to do anything here
         }
         else if (tcp_state == CLOSING)
         {
@@ -972,17 +929,12 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             chitcpd_update_tcp_state(si, entry, TIME_WAIT);
 
-            // TODO: Ask on Ed how do we handle the timeout to change the state to CLOSED
-
             // In some time we will update this state to CLOSED
             chitcpd_update_tcp_state(si, entry, CLOSED);
         }
         else if (tcp_state == LAST_ACK)
         {
             /* Awaits implementation */
-
-            // The only thing that can arrive in this state is an acknowledgment of our FIN.  
-            // If our FIN is now acknowledged, delete the TCB, enter the CLOSED state, and return.
 
             rts_remove(si, entry, event, rcvd_packet);
             
@@ -991,25 +943,6 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
     } else {
         chilog(DEBUG, "PACKET HANDLING: Packet not acceptable");
     }
-
-    // if (!acceptable)
-    // {
-    //     // This would be how we send a reset packet, although this is unnecessary for chiTCP.
-    //     // Will keep this here to use "acceptable" as a general catcher of correct implementation 
-    //     // in packet handling.
-    //     tcp_packet_t *rst_packet = calloc(1, sizeof(tcp_packet_t));
-    //     tcphdr_t *rst_header;
-    //     chitcpd_tcp_packet_create(entry, rst_packet, NULL, 0);
-    //     rst_header = TCP_PACKET_HEADER(rst_packet);
-
-    //     // should do conversion here?
-    //     rst_header->rst = 1;
-    //     rst_header->seq = chitcp_htonl(tcp_data->SND_NXT); 
-    //     rst_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT); 
-    //     rst_header->ack = 1; // setting the SYN flag to 1
-
-    //     chitcpd_send_tcp_packet(si, entry, rst_packet);
-    // }
     
     chitcp_tcp_packet_free(rcvd_packet);
     chitcpd_tcp_send_from_buffer_helper(si, entry, event);
@@ -1230,30 +1163,6 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
 {
     if (event == APPLICATION_CLOSE)
     {
-
-                //     // TODO: Add updating the fields of the TCB
-            
-                // // Construct FIN packet to send together
-                // tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
-                // chitcpd_tcp_packet_create(entry, fin_packet, NULL, 0);
-                // /* Get pointer to header */
-                // tcphdr_t *fin_header = TCP_PACKET_HEADER(fin_packet);
-                // /* Fill in header fields based on received packet */
-                // fin_header->seq = chitcp_htonl(tcp_data->SND_UNA);
-                // fin_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
-                // fin_header->win = chitcp_htons(tcp_data->RCV_WND);
-
-                // // flags
-                // fin_header->ack = 1;
-                // fin_header->fin = 1;
-
-                // // Send the send_packet off to the peer socket
-                // chitcpd_send_tcp_packet(si, entry, fin_packet);
-
-                // // Update the state of the connection to LAST_ACK
-                // chitcpd_update_tcp_state(si, entry, LAST_ACK);
-
-
         // Creating TCB and sending SYN packet to the recepient.
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
         // CLOSE has been requested, but must wait til buffer is empty to continue.
