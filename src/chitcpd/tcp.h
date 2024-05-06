@@ -163,6 +163,7 @@ typedef struct tcp_data
 
     /* Retransmission queue + timeout */
     retransmission_queue_t *rts_queue;
+
     int first_rts;
     uint64_t RTO;
     uint64_t SRTT;

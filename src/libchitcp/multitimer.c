@@ -279,8 +279,9 @@ int mt_free(multi_timer_t *mt)
         free(head);
         head = next;
     }
+    chilog(DEBUG, "Freed linked list");
     free(mt->timers);
-
+    chilog(DEBUG, "Freed timers");
     pthread_cond_signal(&mt->condvar);
     mt->running = false;
 

@@ -130,139 +130,51 @@ retransmission_queue_t *rts_init()
     return rts_queue;
 }
 // helper function that adds a packet to the retransmission queue
-void rts_add(retransmission_queue_t *rts_queue, tcp_packet_t *packet)
+void rts_add(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, tcp_packet_t *packet)
 {
-    chilog(DEBUG, "Adding packet to RTS queue");
+    chilog(DEBUG, "Adding send packet to RTS queue");
+    tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
 
     // Allocate memory for the new node
     retransmission_queue_t *new_node = calloc(1, sizeof(retransmission_queue_t));
-    if (new_node == NULL) {
-        // Error handling for memory allocation failure
-        chilog(ERROR, "Memory allocation failed for new node");
-        return;
-    }
+    // if (new_node == NULL) {
+    //     // Error handling for memory allocation failure
+    //     chilog(ERROR, "Memory allocation failed for new node");
+    //     return;
+    // }
 
     // Initialize the new node
     new_node->packet = packet;
     new_node->next = NULL;
     new_node->prev = NULL;
+    new_node->was_resent = false;
 
     // If the queue is empty, make the new node the head of the queue
-    if (rts_queue->packet == NULL) {
-        rts_queue->packet = packet;
-        chilog(DEBUG, "Packet added to empty RTS queue");
-        chilog(DEBUG, "rts_queue packet: %d", SEG_SEQ(rts_queue->packet) + SEG_LEN(rts_queue->packet));
-        return;
-    }
-
-    // Traverse the queue to find the last node
-    retransmission_queue_t *current = rts_queue;
-    while (current->next != NULL) {
-        current = current->next;
-    }
-
-    // Add the new node to the end of the queue
-    current->next = new_node;
-    new_node->prev = current;
-
-    chilog(DEBUG, "Packet added to non-empty RTS queue");
-}
-
-// helper function that removes packets from RTS queue based on whether they were
-// acknowledged, then stops the timer if the RTS queue is empty and resets it otherwise
-// function returns the round-trip time that it took for the packet to get to the peer
-uint64_t rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, retransmission_queue_t *rts_queue, tcp_seq ack_value)
-{
-    chilog(DEBUG, "Removing packet from RTS queue");
-    tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-    retransmission_queue_t *current = rts_queue;
-    int found = 0;
-    uint64_t newest_RTT = -1;
-    struct timespec current_time;
-    //make new timespec to store newest RTT
-    struct timespec *newest_RTT_ts = malloc(sizeof(struct timespec));
-
-    chilog(DEBUG, "ACK value: %d", ack_value);
-    // check if queue is empty
-    if (rts_queue == NULL)
-    {
-        chilog(DEBUG, "RTS queue is empty!!!!");
-    }
-    else if (rts_queue->packet == NULL)
-    {
-        chilog(DEBUG, "RTS packet, queue is empty!!!!");
-    }
-
-    if (current->packet == NULL)
-    {
-        chilog(DEBUG, "current is NULL");
+    if (tcp_data->rts_queue->packet == NULL) {
+        tcp_data->rts_queue = new_node;
+        chilog(DEBUG, "Empty RTS queue!");
     } else {
-        chilog(DEBUG, "current is not NULL");
-        chilog(DEBUG, "Packet value: %d", SEG_SEQ(current->packet) + SEG_LEN(current->packet));
-    }
+        chilog(DEBUG, "Non-empty RTS queue");
+        // print the packet's seq number and the ack number
 
-    while (current->packet != NULL)
-    {
-        chilog(DEBUG, "Packet time");
-        chilog(DEBUG, "Packet value: %d", SEG_SEQ(current->packet) + SEG_LEN(current->packet));
-        if (ack_value == SEG_SEQ(current->packet) + SEG_LEN(current->packet)) // Check that this line does not fail. Could be source of error. Might need to be +1 of this.
-        {
-            chilog(DEBUG, "Packet was acknowledged and removed from RTS queue");
-            // If the node to be removed is the head node
-            if (current == rts_queue)
-            {
-                rts_queue = current->next;
-                if (rts_queue != NULL)
-                    rts_queue->prev = NULL;
-            }
-            else
-            {
-                current->prev->next = current->next;
-                if (current->next != NULL)
-                    current->next->prev = current->prev;
-            }
-            chilog(DEBUG, "Packet removed from RTS queue");
-            if (current->was_resent)
-            {
-                chilog(DEBUG, "Packet was already resent, so do not calculate RTT from it");
-                free(current->packet);
-                free(current);
-                break;
-            }
-            found = 1;
-            clock_gettime(CLOCK_MONOTONIC, &current_time);
-            timespec_subtract(newest_RTT_ts, &current_time, &current->sent_time);
-            // convert timespec to milliseconds
-            newest_RTT = newest_RTT_ts->tv_sec * 1000 + newest_RTT_ts->tv_nsec / 1000000;
-            free(current->packet);
-            free(current);
-            break;
+        // Traverse the queue to find the last node
+        retransmission_queue_t *current = tcp_data->rts_queue;
+        while (current->next != NULL) {
+            current = current->next;
         }
-        current = current->next;
+
+        // Add the new node to the end of the queue
+        current->next = new_node;
+        new_node->prev = current;
     }
-    chilog(DEBUG, "RTS queue passed through");
-    // If the RTS queue is empty, stop the timer
-    if (rts_queue == NULL)
-    {
-        chilog(DEBUG, "RTS queue empty, cancel timer");
-        mt_cancel_timer(tcp_data->multitimer, RTS_TIMER);
-    } else if (found)
-    {
-        struct callback_args *args = (struct callback_args *) calloc(1,sizeof(struct callback_args));
-        args->si = si;
-        args->entry = entry;
-        args->type = RETRANSMISSION;
-        mt_cancel_timer(tcp_data->multitimer, RTS_TIMER);
-        mt_set_timer(tcp_data->multitimer,RTS_TIMER,tcp_data->RTO, default_callback, args);
-    }
-    chilog(DEBUG, "RTT: %d", newest_RTT);
-    free(newest_RTT_ts);
-    if (newest_RTT == -1)
-    {
-        return -1;
-    } else {
-        return newest_RTT;
-    }
+
+    // If timer is not set yet, we set the timer. If it is already set, mt_set_timer will simply return an error and not set the timer again.
+    chilog(DEBUG, "Setting RTS timer");
+    struct callback_args *args = (struct callback_args *) calloc(1,sizeof(struct callback_args));
+    args->si = si;
+    args->entry = entry;
+    args->type = RETRANSMISSION;
+    mt_set_timer(entry->socket_state.active.tcp_data.multitimer, RTS_TIMER, entry->socket_state.active.tcp_data.RTO, default_callback, args);
 }
 
 // function that sets retranssmision variables
@@ -302,6 +214,113 @@ void recalculate_rts_vars(chisocketentry_t *entry, tcp_packet_t *packet, uint64_
     }
 }
 
+// helper function that removes packets from RTS queue based on whether they were
+// acknowledged, then stops the timer if the RTS queue is empty and resets it otherwise
+void rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, tcp_packet_t *packet)
+{   
+    chilog(DEBUG, "Removing packet from RTS queue");
+    tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+    retransmission_queue_t *rts_queue = tcp_data->rts_queue;
+  
+    // check if the RTS_QUEUE is empty
+    if (rts_queue->packet == NULL)
+    {
+        chilog(DEBUG, "RTS queue is empty, no packets to remove");
+        return;
+    }
+
+    chilog(DEBUG, "Removing rcvd packet from non-empty RTS queue");
+    retransmission_queue_t *current = rts_queue;
+
+    uint64_t newest_RTT;
+    struct timespec current_time;
+    struct timespec *newest_RTT_ts = malloc(sizeof(struct timespec));
+
+    uint32_t ack_value = SEG_ACK(packet);
+    chilog(DEBUG, "ACK value: %d", ack_value);
+
+    while (current != NULL)
+    {
+        chilog(DEBUG, "Packet time");
+        chilog(DEBUG, "Packet value: %d", SEG_SEQ(current->packet) + SEG_LEN(current->packet));
+        if (ack_value >= SEG_SEQ(current->packet) + SEG_LEN(current->packet)) // Check that this line does not fail. Could be source of error. Might need to be +1 of this.
+        {
+            chilog(DEBUG, "A packet was acknowledged and will be removed from RTS queue");
+            // Remove node from queue
+            if (current->prev != NULL)
+            {
+                current->prev->next = current->next;
+                chilog(DEBUG, "Prev node is not NULL");
+            }
+            if (current->next != NULL)
+            {
+                current->next->prev = current->prev;
+                chilog(DEBUG, "Next node is not NULL");
+            }
+            if (current == rts_queue)
+            {
+                // if the node is the head of the queue, update the head while checking if the next node is NULL
+                if (current->next != NULL)
+                {
+                    chilog(DEBUG, "RTS queue fails to be empty after removal");
+                    rts_queue = current->next;
+                    rts_queue->prev = NULL;
+                } else {
+                    chilog(DEBUG, "RTS queue is now empty after removal");
+                    tcp_data->rts_queue = rts_init();
+                    // check if the RTS_QUEUE is empty
+                    if (tcp_data->rts_queue->packet == NULL)
+                    {
+                        chilog(DEBUG, "141 RTS queue is empty, no packets to remove");
+                    }
+                    else
+                    {
+                        chilog(DEBUG, "414 RTS queue is not empty, packets remain");
+                        chilog(DEBUG, "remaining rts_queue packet: %d", SEG_SEQ(tcp_data->rts_queue->packet) + SEG_LEN(tcp_data->rts_queue->packet));
+                    }
+                }
+            }
+
+            // Recalculate RTO variables only if packet was not resent
+            if (!(current->was_resent)) {
+                chilog(DEBUG, "Packet was not resent so we can recalculate RTS variables");
+                clock_gettime(CLOCK_MONOTONIC, &current_time);
+                timespec_subtract(newest_RTT_ts, &current_time, &current->sent_time);
+                // convert timespec to milliseconds
+                newest_RTT = newest_RTT_ts->tv_sec * 1000 + newest_RTT_ts->tv_nsec / 1000000;
+                recalculate_rts_vars(entry, current->packet, newest_RTT);
+            }
+            chilog(DEBUG, "Freeing RTS queue packet");
+            free(current->packet);
+            free(current);
+            chilog(DEBUG, "RTS queue packet freed");
+            //break;
+        }
+        else {
+            chilog(DEBUG, "Packet was not acknowledged");
+            // chilog the packet's seq number and the ack number
+            chilog(DEBUG, "-Packet seq number and seq + len: %d, %d", SEG_SEQ(current->packet), SEG_SEQ(current->packet) + SEG_LEN(current->packet));
+            chilog(DEBUG, "ack value: %d", ack_value);
+        }
+
+        current = current->next;
+    }
+    chilog(DEBUG, "RTS queue passed through");
+
+    // Cancel timer, then reset timer if packets remain in the queue.
+    mt_cancel_timer(tcp_data->multitimer, RTS_TIMER);
+    if (tcp_data->rts_queue->packet != NULL)
+    {
+        chilog(DEBUG, "RTS queue still contains packets, resetting RTS timer");
+        struct callback_args *args = (struct callback_args *) calloc(1,sizeof(struct callback_args));
+        args->si = si;
+        args->entry = entry;
+        args->type = RETRANSMISSION;
+        mt_set_timer(tcp_data->multitimer,RTS_TIMER,tcp_data->RTO, default_callback, args);
+    }
+    free(newest_RTT_ts);
+}
+
 void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
 {
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
@@ -317,9 +336,7 @@ void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
     mt_init(tcp_data->multitimer,NUM_TIMERS);
 
     // calloc the retransmission queue
-    retransmission_queue_t *rts_queue_mem = calloc(1,sizeof(retransmission_queue_t));
-    tcp_data->rts_queue = rts_queue_mem;
-    rts_init(tcp_data->rts_queue);
+    tcp_data->rts_queue = rts_init();
     tcp_data->RTO = 200 * MILLISECOND;
     tcp_data->first_rts = 1;
 
@@ -330,6 +347,7 @@ void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
 
 void tcp_data_free(serverinfo_t *si, chisocketentry_t *entry)
 {
+    chilog(DEBUG, "Freeing TCP data!");
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
 
     circular_buffer_free(&tcp_data->send);
@@ -337,9 +355,9 @@ void tcp_data_free(serverinfo_t *si, chisocketentry_t *entry)
     chitcp_packet_list_destroy(&tcp_data->pending_packets);
     pthread_mutex_destroy(&tcp_data->lock_pending_packets);
     pthread_cond_destroy(&tcp_data->cv_pending_packets);
-    mt_free(tcp_data->multitimer);
 
     /* Cleanup of additional tcp_data_t fields goes here */
+    //mt_free(tcp_data->multitimer);
 }
 
 // Call this function in case of TIMEOUT_RTX event.
@@ -351,13 +369,17 @@ int chitcpd_rts_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
     tcp_data->RTO *= 2;
     // Go-back-N: resend all packets
-    do
+    chilog(DEBUG, "Resending all packets from RTS queue");
+    retransmission_queue_t *current = tcp_data->rts_queue;
+    while (current != NULL)
     {
-        tcp_packet_t *resend_packet = tcp_data->rts_queue->packet;
-        chitcpd_send_tcp_packet(si, entry, resend_packet);
-        tcp_data->rts_queue->was_resent = true;
-        tcp_data->rts_queue = tcp_data->rts_queue->next;
-    } while (tcp_data->rts_queue->next != NULL);
+        chilog(DEBUG, "Resending a single packet from RTS queue");
+        chitcpd_send_tcp_packet(si, entry, current->packet);
+        chilog(DEBUG, "packet was sent");
+        current->was_resent = true;
+        current = current->next;
+    }
+    chilog(DEBUG, "All packets from RTS queue resent");
 
     // make args struct to pass to timeout function
     struct callback_args *args = (struct callback_args *) calloc(1,sizeof(struct callback_args));
@@ -365,6 +387,7 @@ int chitcpd_rts_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
     args->entry = entry;
     args->type = RETRANSMISSION;
     mt_set_timer(tcp_data->multitimer,RTS_TIMER,tcp_data->RTO, default_callback, args);
+    chilog(DEBUG, "RTS timeout resent all returning");
     return CHITCP_OK;
 }
 
@@ -501,7 +524,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 }
             }
         }
-        if (header->syn == 1)
+        // if syn and acceptable, do much more
+        if (header->syn == 1 && acceptable) // CHECK THE &&ACCEPTABLE HERE
         {
             // FIX LATER: if syn (which should == ISS) is "in the window," set acceptable to 0 and do much more
             if (tcp_data->SND_NXT <= tcp_data->ISS < tcp_data->SND_NXT+tcp_data->SND_WND)
@@ -533,7 +557,11 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 rst_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT); 
                 rst_header->ack = 1; // setting the SYN flag to 1
 
+                chilog(DEBUG, "PACKET HANDLING: Removing received packet from RTS queue, then adding send packet.");
+                rts_remove(si, entry, event, rcvd_packet);
                 chitcpd_send_tcp_packet(si, entry, rst_packet);
+                rts_add(si, entry, event, rst_packet);
+
                 // Step #4: Update to CLOSED state
                 chitcpd_update_tcp_state(si, entry, CLOSED);
                 // Step #5: Delete the Transmission Control Block
@@ -551,8 +579,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
     }
 
     // Individualistic handling based on state :
+    chilog(DEBUG, "PACKET HANDLING: checking if acceptable");
     if (acceptable)
     {
+        chilog(DEBUG, "PACKET HANDLING: Acceptable packet");
         // if a zero window is received, we set the persist timer
         if (SEG_WND(rcvd_packet) == 0)
         {
@@ -609,7 +639,11 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 send_header->syn = 1;
 
                 // Send the send_packet off to the peer socket
+                chilog(DEBUG, "PACKET HANDLING: Removing received packet from RTS queue, then adding send packet.");
+                rts_remove(si, entry, event, rcvd_packet);
                 chitcpd_send_tcp_packet(si, entry, send_packet);
+                rts_add(si, entry, event, send_packet);
+
                 // Update the state of the connection to SYN_RCVD
                 chitcpd_update_tcp_state(si, entry, SYN_RCVD);
             }
@@ -625,7 +659,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
                 // Update the fields
                 // for sending
-                
+
+
                 tcp_data->SND_WND = SEG_WND(rcvd_packet);
 
                 // for receiving
@@ -635,6 +670,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 chitcpd_update_tcp_state(si, entry, ESTABLISHED);
 
                 tcp_data->SND_UNA = SEG_ACK(rcvd_packet);
+
+                rts_remove(si, entry, event, rcvd_packet);
             } 
             else 
             {
@@ -676,7 +713,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
 
                     // Send the send_packet off to the peer socket
+                    chilog(DEBUG, "PACKET HANDLING: Removing received packet from RTS queue, then adding send packet.");
+                    rts_remove(si, entry, event, rcvd_packet);
                     chitcpd_send_tcp_packet(si, entry, send_packet);
+                    rts_add(si, entry, event, send_packet);     // might want to comment this one out
                     // Update the state of the connection to ESTABLISHED
                     chitcpd_update_tcp_state(si, entry, ESTABLISHED);
                 }
@@ -734,16 +774,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             send_header->ack = 1;
            
             // Send the send_packet off to the peer socket
+            chilog(DEBUG, "PACKET HANDLING: Removing received packet from RTS queue, then adding send packet.");
+            rts_remove(si, entry, event, rcvd_packet);
             chitcpd_send_tcp_packet(si, entry, send_packet); // TODO: Uncomment this later. Commented for testing half_duplex transmissions
-
-            // Handle retransmission queue: 
-            // Remove acknowledged packets from the retransmission queue
-            uint64_t newest_RTT = rts_remove(si, entry, event, tcp_data->rts_queue, SEG_ACK(rcvd_packet));
-            // Calculate the RTT and update the RTO if packet removed from RTS queue
-            if (newest_RTT != -1)
-            {
-                recalculate_rts_vars(entry, rcvd_packet, newest_RTT);
-            }
+            rts_add(si, entry, event, send_packet);
         }
         else if (tcp_state == FIN_WAIT_1)
         {
@@ -779,7 +813,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 send_header->ack = 1;
 
                 // Send the send_packet off to the peer socket
+                chilog(DEBUG, "PACKET HANDLING: Removing received packet from RTS queue, then adding send packet.");
+                rts_remove(si, entry, event, rcvd_packet);
                 chitcpd_send_tcp_packet(si, entry, send_packet);
+                rts_add(si, entry, event, send_packet);
 
                 // Update the state of the connection to CLOSING
                 chitcpd_update_tcp_state(si, entry, CLOSING);
@@ -820,7 +857,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
                 send_header->ack = 1;
 
                 // Send the send_packet off to the peer socket
+                chilog(DEBUG, "PACKET HANDLING: Removing received packet from RTS queue, then adding send packet.");
+                rts_remove(si, entry, event, rcvd_packet);
                 chitcpd_send_tcp_packet(si, entry, send_packet);
+                rts_add(si, entry, event, send_packet);
 
                 // Update the state of the connection to TIME_WAIT
                 chitcpd_update_tcp_state(si, entry, TIME_WAIT);
@@ -843,6 +883,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             // If we are here then we have received an ACK
             // Simply set the state to TIME_WAIT
+            rts_remove(si, entry, event, rcvd_packet);
 
             chitcpd_update_tcp_state(si, entry, TIME_WAIT);
 
@@ -857,9 +898,13 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
             // The only thing that can arrive in this state is an acknowledgment of our FIN.  
             // If our FIN is now acknowledged, delete the TCB, enter the CLOSED state, and return.
+
+            rts_remove(si, entry, event, rcvd_packet);
             
             chitcpd_update_tcp_state(si, entry, CLOSED);
         }
+    } else {
+        chilog(DEBUG, "PACKET HANDLING: Packet not acceptable");
     }
 
     // if (!acceptable)
@@ -880,7 +925,7 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
 
     //     chitcpd_send_tcp_packet(si, entry, rst_packet);
     // }
-
+    
     chitcp_tcp_packet_free(rcvd_packet);
     return CHITCP_OK;
 }
@@ -923,6 +968,7 @@ int chitcpd_tcp_state_handle_CLOSED(serverinfo_t *si, chisocketentry_t *entry, t
 
         // Send SYN packet (1st packet in 3-way handshake)
         chitcpd_send_tcp_packet(si, entry, packet);
+        rts_add(si, entry, event, packet);
         // Update the state of the connection to SYN_SENT
         chitcpd_update_tcp_state(si, entry, SYN_SENT);
     }
@@ -1017,6 +1063,7 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
 
             // Send the packet
             chitcpd_send_tcp_packet(si, entry, packet);
+            rts_add(si, entry, event, packet);
 
             // ask sasha for help with this part
             // make a copy of the packet to add to the retransmission queue
@@ -1024,7 +1071,7 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             // memcpy(packet_copy, packet, sizeof(tcp_packet_t));
 
             // // Add the received packet to the retransmission queue
-            // rts_add(tcp_data->rts_queue, packet_copy);
+            // rts_add(si, entry, event
             // // Start the RTS timer
             // struct callback_args *args = (struct callback_args *) calloc(1,sizeof(struct callback_args));
             // args->si = si;
@@ -1040,7 +1087,8 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             // TODO: Add a check that the window of the receiver is not full
 
             // clear the packet
-            chitcp_tcp_packet_free(packet);
+            //chitcp_tcp_packet_free(packet);
+            // do not free until it leaves RTS 
         }
 
         // // free the data from the send buffer
@@ -1081,6 +1129,7 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
 
             // Send SYN packet (1st packet in 3-way handshake)
             chitcpd_send_tcp_packet(si, entry, fin_packet);
+            rts_add(si, entry, event, fin_packet);
             // Update the state of the connection to FIN_WAIT_1
             chitcpd_update_tcp_state(si, entry, FIN_WAIT_1);
         }
@@ -1197,6 +1246,7 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
 
 
             chitcpd_send_tcp_packet(si, entry, fin_packet);
+            rts_add(si, entry, event, fin_packet);
 
             // Update the state of the connection to LAST_ACK
             chitcpd_update_tcp_state(si, entry, LAST_ACK);
