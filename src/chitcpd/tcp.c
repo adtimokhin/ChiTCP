@@ -111,11 +111,11 @@ int PROBE_TIMER = 1;
 /*
  * callback_args_t - Structure to store arguments for the timeout function
  */
-typedef struct {
+struct callback_args{
     serverinfo_t *si;         // Server information
     chisocketentry_t *entry;  // Socket entry
     tcp_timer_type_t type;    // Type of TCP timer
-} callback_args_t;
+};
 
 
 /*
@@ -1069,61 +1069,61 @@ int chitcpd_tcp_state_handle_CLOSED(serverinfo_t *si, chisocketentry_t *entry, t
 {
     if (event == APPLICATION_CONNECT)
     {
-        // Creating TCB and sending SYN packet to the recepient.
+        /* Creating TCB and sending SYN packet to the recipient */
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
+        
         /* Initialize tcp_data */
-        // Eventually will randomize starting values for ISS, UNA, NXT, where UNA 
-        tcp_data->ISS = 468;
-        tcp_data->SND_UNA = tcp_data->ISS; // The earliest unacknowledged sequence number.
-        tcp_data->SND_NXT = tcp_data->ISS + 1; // The next sequence number that can be used to send data. Set to UNA+1 at start.
-        tcp_data->SND_WND = TCP_BUFFER_SIZE; // LB = SND_UNA, RB = (Size window -- SND_UNA) AKA size of buffer for other host
-        
-        // miscelanous values - they will be set to some meaningful later on
-        tcp_data->IRS = 1;
-        tcp_data->RCV_NXT = 1;
-        tcp_data->RCV_WND = TCP_BUFFER_SIZE;
-        
-        // Constructing a SYN packet
-        /* Allocate memory for the packet */
+        tcp_data->ISS = 468;                    // Random value
+        tcp_data->SND_UNA = tcp_data->ISS;
+        tcp_data->SND_NXT = tcp_data->ISS + 1;
+        tcp_data->SND_WND = TCP_BUFFER_SIZE;
+        tcp_data->IRS = 1;                      // Does not matter what value
+        tcp_data->RCV_NXT = 1;                  // Does not matter what value
+        tcp_data->RCV_WND = TCP_BUFFER_SIZE;    // Does not matter what value
+
+        /* Constructing a SYN packet */
         tcp_packet_t *packet = calloc(1, sizeof(tcp_packet_t));
 
-        /* Used to easily access header fields */
         tcphdr_t *header;
-
         chitcpd_tcp_packet_create(entry, packet, NULL, 0);
-
-        /* Get pointer to header */
         header = TCP_PACKET_HEADER(packet);
-
-        /* Fill in header fields */
-        header->seq = chitcp_htonl(tcp_data->ISS); 
+        header->seq = chitcp_htonl(tcp_data->ISS);
         header->win = chitcp_htons(tcp_data->RCV_WND);
-        header->syn = 1; // setting the SYN flag to 1
+        header->syn = 1;
 
-        // Send SYN packet (1st packet in 3-way handshake)
+        /* Send SYN packet (1st packet in 3-way handshake) */
         chitcpd_send_tcp_packet(si, entry, packet);
         rts_add(si, entry, event, packet);
-        // Update the state of the connection to SYN_SENT
+        
         chitcpd_update_tcp_state(si, entry, SYN_SENT);
     }
     else if (event == CLEANUP)
     {
         /* Any additional cleanup goes here */
+        /* But there is no cleaning up to do here */
     }
     else
+    {
+        /* Log unexpected event in CLOSED state */
         chilog(WARNING, "In CLOSED state, received unexpected event.");
+    }
 
     return CHITCP_OK;
 }
+
 
 int chitcpd_tcp_state_handle_LISTEN(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     if (event == PACKET_ARRIVAL)
     {
-       chitcpd_packet_handler_helper(si, entry, event);
+        /* Handle packet arrival event */
+        chitcpd_packet_handler_helper(si, entry, event);
     }
     else
+    {
+        /* Log unexpected event in LISTEN state */
         chilog(WARNING, "In LISTEN state, received unexpected event.");
+    }
 
     return CHITCP_OK;
 }
@@ -1132,61 +1132,72 @@ int chitcpd_tcp_state_handle_SYN_RCVD(serverinfo_t *si, chisocketentry_t *entry,
 {
     if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
-        chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else
+    {
+        /* Log unexpected event in SYN_RCVD state */
         chilog(WARNING, "In SYN_RCVD state, received unexpected event.");
+    }
 
     return CHITCP_OK;
 }
+
 
 int chitcpd_tcp_state_handle_SYN_SENT(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
-        chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else
+    {
+        /* Log unexpected event in SYN_SENT state */
         chilog(WARNING, "In SYN_SENT state, received unexpected event.");
+    }
 
     return CHITCP_OK;
 }
+
 
 int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     if (event == APPLICATION_SEND)
     {
+        /* Handle sending data from buffer */
         chitcpd_tcp_send_from_buffer_helper(si, entry, event);
     }
     else if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == APPLICATION_RECEIVE)
     {
-        /* Your code goes here */
-        // update RCVD_WND
+        /* Update RCV_WND */
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
         tcp_data->RCV_WND = circular_buffer_available(&tcp_data->recv);
-        
     }
     else if (event == APPLICATION_CLOSE)
     {
-        // Creating TCB and sending SYN packet to the recepient.
+        /* Creating TCB and sending SYN packet to the recipient */
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-        // CLOSE has been requested, but must wait til buffer is empty to continue.
         tcp_data->closing = TRUE;
 
-        // Only commence CLOSING if the send buffer is empty.
-        // Will have to check the tcp_data->closing bool in other parts of the code.
+        /* Only commence CLOSING if the send buffer is empty.
+         * Will have to check the tcp_data->closing bool in other parts of the code */
         if (circular_buffer_count(&tcp_data->send) == 0)
         {
             tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
@@ -1198,77 +1209,93 @@ int chitcpd_tcp_state_handle_ESTABLISHED(serverinfo_t *si, chisocketentry_t *ent
             fin_header->win = chitcp_htons(tcp_data->RCV_WND);
             fin_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
             
-            /* Fill in header fields */
             fin_header->fin = 1;
             fin_header->ack = 1;
 
-            // Send SYN packet (1st packet in 3-way handshake)
+            /* Send SYN packet (1st packet in 3-way handshake) */
             chitcpd_send_tcp_packet(si, entry, fin_packet);
             rts_add(si, entry, event, fin_packet);
-            // Update the state of the connection to FIN_WAIT_1
+            
             chitcpd_update_tcp_state(si, entry, FIN_WAIT_1);
         }
     }
     else if (event == TIMEOUT_RTX)
     {
-        chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else if (event == TIMEOUT_PST)
     {
-        chitcpd_pst_timeout_event_helper(si,entry,event);
+        /* Handle persist timeout event */
+        chitcpd_pst_timeout_event_helper(si, entry, event);
     }
     else
+    {
+        /* Log unexpected event in ESTABLISHED state */
         chilog(WARNING, "In ESTABLISHED state, received unexpected event (%i).", event);
+    }
 
     return CHITCP_OK;
 }
+
 
 int chitcpd_tcp_state_handle_FIN_WAIT_1(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == APPLICATION_RECEIVE)
     {
-        // update RCVD_WND
+        /* Update RCV_WND */
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
         tcp_data->RCV_WND = circular_buffer_available(&tcp_data->recv);
     }
     else if (event == TIMEOUT_RTX)
     {
-        chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else if (event == TIMEOUT_PST)
     {
-        chitcpd_pst_timeout_event_helper(si,entry,event);
+        /* Handle persist timeout event */
+        chitcpd_pst_timeout_event_helper(si, entry, event);
     }
     else
-       chilog(WARNING, "In FIN_WAIT_1 state, received unexpected event (%i).", event);
+    {
+        /* Log unexpected event in FIN_WAIT_1 state */
+        chilog(WARNING, "In FIN_WAIT_1 state, received unexpected event (%i).", event);
+    }
 
     return CHITCP_OK;
 }
+
 
 
 int chitcpd_tcp_state_handle_FIN_WAIT_2(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == APPLICATION_RECEIVE)
     {
-        /* Your code goes here */
-        // update RCVD_WND
+        /* Update RCV_WND */
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
         tcp_data->RCV_WND = circular_buffer_available(&tcp_data->recv);
     }
     else if (event == TIMEOUT_RTX)
     {
-      chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else
+    {
+        /* Log unexpected event in FIN_WAIT_2 state */
         chilog(WARNING, "In FIN_WAIT_2 state, received unexpected event (%i).", event);
+    }
 
     return CHITCP_OK;
 }
@@ -1278,13 +1305,12 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
 {
     if (event == APPLICATION_CLOSE)
     {
-        // Creating TCB and sending SYN packet to the recepient.
+        /* Creating TCB and sending SYN packet to the recipient. */
         tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
-        // CLOSE has been requested, but must wait til buffer is empty to continue.
         tcp_data->closing = TRUE;
 
-        // Only commence CLOSING if the send buffer is empty.
-        // Will have to check the tcp_data->closing bool in other parts of the code.
+        /* Only commence CLOSING if the send buffer is empty.
+         * Will have to check the tcp_data->closing bool in other parts of the code. */
         if (circular_buffer_count(&tcp_data->send) == 0)
         {
             tcp_packet_t *fin_packet = calloc(1, sizeof(tcp_packet_t));
@@ -1296,34 +1322,36 @@ int chitcpd_tcp_state_handle_CLOSE_WAIT(serverinfo_t *si, chisocketentry_t *entr
             fin_header->ack_seq = chitcp_htonl(tcp_data->RCV_NXT);
             fin_header->win = chitcp_htons(tcp_data->RCV_WND);
             
-            /* Fill in header fields */
             fin_header->ack = 1;
             fin_header->fin = 1;
-
 
             chitcpd_send_tcp_packet(si, entry, fin_packet);
             rts_add(si, entry, event, fin_packet);
 
-            // Update the state of the connection to LAST_ACK
             chitcpd_update_tcp_state(si, entry, LAST_ACK);
         }
     }
     else if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
-      chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else if (event == TIMEOUT_PST)
     {
-        chitcpd_pst_timeout_event_helper(si,entry,event);
+        /* Handle persist timeout event */
+        chitcpd_pst_timeout_event_helper(si, entry, event);
     }
     else
-       chilog(WARNING, "In CLOSE_WAIT state, received unexpected event (%i).", event);
+    {
+        /* Log unexpected event in CLOSE_WAIT state */
+        chilog(WARNING, "In CLOSE_WAIT state, received unexpected event (%i).", event);
+    }
 
-       
     return CHITCP_OK;
 }
 
@@ -1332,18 +1360,24 @@ int chitcpd_tcp_state_handle_CLOSING(serverinfo_t *si, chisocketentry_t *entry, 
 {
     if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
-      chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else if (event == TIMEOUT_PST)
     {
-        chitcpd_pst_timeout_event_helper(si,entry,event);
+        /* Handle persist timeout event */
+        chitcpd_pst_timeout_event_helper(si, entry, event);
     }
     else
-       chilog(WARNING, "In CLOSING state, received unexpected event (%i).", event);
+    {
+        /* Log unexpected event in CLOSING state */
+        chilog(WARNING, "In CLOSING state, received unexpected event (%i).", event);
+    }
 
     return CHITCP_OK;
 }
@@ -1361,22 +1395,24 @@ int chitcpd_tcp_state_handle_LAST_ACK(serverinfo_t *si, chisocketentry_t *entry,
 {
     if (event == PACKET_ARRIVAL)
     {
+        /* Handle packet arrival event */
         chitcpd_packet_handler_helper(si, entry, event);
     }
     else if (event == TIMEOUT_RTX)
     {
-      chitcpd_rts_timeout_event_helper(si,entry,event);
+        /* Handle retransmission timeout event */
+        chitcpd_rts_timeout_event_helper(si, entry, event);
     }
     else if (event == TIMEOUT_PST)
     {
-        chitcpd_pst_timeout_event_helper(si,entry,event);
+        /* Handle persist timeout event */
+        chitcpd_pst_timeout_event_helper(si, entry, event);
     }
     else
+    {
+        /* Log unexpected event in LAST_ACK state */
        chilog(WARNING, "In LAST_ACK state, received unexpected event (%i).", event);
+    }
 
     return CHITCP_OK;
 }
-
-/*                                                           */
-/*     Any additional functions you need should go here      */
-/*                                                           */
