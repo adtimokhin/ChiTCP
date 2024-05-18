@@ -113,14 +113,28 @@ struct callback_args
     tcp_timer_type_t type;
 };
 
-// default callback function that will be used both for probe and retransmission timeouts
+/*
+ * default_callback - Default callback function for probe
+ * and retransmission timeouts
+ *
+ * mt: Multi-timer structure
+ * timer: Single timer structure
+ * args: Additional arguments
+ *
+ * Returns: nothing.
+ */
 void default_callback(multi_timer_t *mt, single_timer_t *timer, void *args)
 {
     struct callback_args *cargs = (struct callback_args *) args;
     chitcpd_timeout(cargs->si, cargs->entry, cargs->type);
 }
 
-// function that initializes the retransmission queue
+
+/*
+ * rts_init - Initialize the retransmission queue
+ *
+ * Returns: A pointer to the initialized retransmission queue.
+ */
 retransmission_queue_t *rts_init()
 {
     chilog(DEBUG, "Initializing RTS queue");
@@ -132,7 +146,17 @@ retransmission_queue_t *rts_init()
     return rts_queue;
 }
 
-// helper function that adds a packet to the retransmission queue
+
+/*
+ * rts_add - Add a packet to the retransmission queue
+ *
+ * si: Server information
+ * entry: Socket entry
+ * event: Type of TCP event
+ * packet: TCP packet
+ *
+ * Returns: nothing.
+ */
 void rts_add(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, tcp_packet_t *packet)
 {
     chilog(DEBUG, "Adding send packet to RTS queue");
@@ -170,7 +194,16 @@ void rts_add(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, 
     mt_set_timer(entry->socket_state.active.tcp_data.multitimer, RTS_TIMER, entry->socket_state.active.tcp_data.RTO, default_callback, args);
 }
 
-// function that sets retranssmision variables
+
+/*
+ * recalculate_rts_vars - Set retransmission variables
+ *
+ * entry: Socket entry
+ * packet: TCP packet
+ * newest_RTT: The newest round-trip time measurement
+ *
+ * Returns: nothing.
+ */
 void recalculate_rts_vars(chisocketentry_t *entry, tcp_packet_t *packet, uint64_t newest_RTT)
 {
     chilog(DEBUG, "Recalculating RTS variables");
@@ -207,8 +240,20 @@ void recalculate_rts_vars(chisocketentry_t *entry, tcp_packet_t *packet, uint64_
     }
 }
 
-// helper function that removes packets from RTS queue based on whether they were
-// acknowledged, then stops the timer if the RTS queue is empty and resets it otherwise
+
+/*
+ * rts_remove - Remove packets from RTS queue based on acknowledgment status
+ *
+ * Removes packets from the RTS queue if they were acknowledged. Stops the timer
+ * if the RTS queue is empty and resets it otherwise.
+ *
+ * si: Server information
+ * entry: Socket entry
+ * event: Type of TCP event
+ * packet: TCP packet
+ *
+ * Returns: nothing.
+ */
 void rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event, tcp_packet_t *packet)
 {   
     chilog(DEBUG, "Removing packet from RTS queue");
@@ -296,8 +341,18 @@ void rts_remove(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t even
     free(newest_RTT_ts);
 }
 
-// function that initializes all of the data inside the tcp_data struct.
-// We added data for the multitimer, retransmission queue, and persist packet list
+
+/*
+ * tcp_data_init - Initialize all of the data inside the tcp_data struct
+ *
+ * Includes initialization for the multitimer, retransmission queue, and persist
+ * packet list.
+ *
+ * si: Server information
+ * entry: Socket entry
+ *
+ * Returns: nothing.
+ */
 void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
 {
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
@@ -322,7 +377,15 @@ void tcp_data_init(serverinfo_t *si, chisocketentry_t *entry)
     tcp_data->has_previously_expired = false;
 }
 
-// function to free all of the data inside the tcp_data struct
+
+/*
+ * tcp_data_free - Free all of the data inside the tcp_data struct
+ *
+ * si: Server information
+ * entry: Socket entry
+ *
+ * Returns: nothing.
+ */
 void tcp_data_free(serverinfo_t *si, chisocketentry_t *entry)
 {
     chilog(DEBUG, "Freeing TCP data!");
@@ -336,9 +399,20 @@ void tcp_data_free(serverinfo_t *si, chisocketentry_t *entry)
 
 }
 
-// Call this function in case of TIMEOUT_RTX event.
-// This function will modify RTO appropriately, retransmit the earliest segment
-// that has not been acknowledged by the TCP receiver, and restart the RTS timer.
+
+/*
+ * chitcpd_rts_timeout_event_helper - Handle TIMEOUT_RTX event
+ *
+ * Modifies the RTO appropriately, retransmits the earliest segment
+ * that has not been acknowledged by the TCP receiver, and restarts
+ * the RTS timer.
+ *
+ * si: Server information
+ * entry: Socket entry
+ * event: Type of TCP event
+ *
+ * Returns: Status code indicating the result of handling the timeout event.
+ */
 int chitcpd_rts_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     chilog(DEBUG, "RTS TIMEOUT event helper function");
@@ -366,8 +440,18 @@ int chitcpd_rts_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
     return CHITCP_OK;
 }
 
-// Call this function in case of TIMEOUT_PST event.
-// This function will send a probe packet to the TCP receiver, and restart the PERSIST timer.
+
+/*
+ * chitcpd_pst_timeout_event_helper - Handle TIMEOUT_PST event
+ *
+ * Sends a probe packet to the TCP receiver and restarts the PERSIST timer.
+ *
+ * si: Server information
+ * entry: Socket entry
+ * event: Type of TCP event
+ *
+ * Returns: Status code indicating the result of handling the timeout event.
+ */
 int chitcpd_pst_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     chilog(DEBUG, "PERSIST TIMEOUT event helper function");
@@ -413,8 +497,19 @@ int chitcpd_pst_timeout_event_helper(serverinfo_t *si, chisocketentry_t *entry, 
     }
 }
 
-// Call this function to clear out the send buffer and send all data to the receiver
-int chitcpd_tcp_send_from_buffer_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event) {
+
+/*
+ * chitcpd_tcp_send_from_buffer_helper - Clear the send buffer and send all data
+ * to the receiver
+ *
+ * si: Server information
+ * entry: Socket entry
+ * event: Type of TCP event
+ *
+ * Returns: Status code indicating the result of the send operation.
+ */
+int chitcpd_tcp_send_from_buffer_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
+{
     tcp_data_t *tcp_data = &entry->socket_state.active.tcp_data;
 
     uint8_t *data = calloc(1, TCP_MSS);
@@ -462,15 +557,25 @@ int chitcpd_tcp_send_from_buffer_helper(serverinfo_t *si, chisocketentry_t *entr
         // tcp_data->SND_UNA += data_len;
         tcp_data->RCV_WND = circular_buffer_capacity(&tcp_data->recv) - circular_buffer_count(&tcp_data->recv);
     }
+
     chilog(DEBUG, "While loop exited, Size of the send buffer after sending data: %d", circular_buffer_count(&tcp_data->send));
+    return CHITCP_OK;
 }
 
 
 /*
-Call this function in case of packet arrival event. This function condenses general
-handling of packets for all states by checking universally binding conditionals 
-identified in RFC 793 before doing checks for individual states.
-*/
+ * chitcpd_packet_handler_helper - Handle packet arrival event
+ *
+ * Condenses general handling of packets for all states by checking
+ * universally binding conditionals identified in RFC 793 before doing checks
+ * for individual states. It will send packets if needed, and update the states.
+ *
+ * si: Server information
+ * entry: Socket entry
+ * event: Type of TCP event
+ *
+ * Returns: Status code indicating the result of the handling.
+ */
 int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
     chilog(DEBUG, "PACKET HANDLER: Packet handler helper function");
@@ -940,7 +1045,8 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
             
             chitcpd_update_tcp_state(si, entry, CLOSED);
         }
-    } else {
+    } 
+    else {
         chilog(DEBUG, "PACKET HANDLING: Packet not acceptable");
     }
     
@@ -949,6 +1055,10 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
     return CHITCP_OK;
 }
 
+
+/*                                                           */
+/*        Actions in different states of connection          */
+/*                                                           */
 
 int chitcpd_tcp_state_handle_CLOSED(serverinfo_t *si, chisocketentry_t *entry, tcp_event_type_t event)
 {
