@@ -100,18 +100,23 @@
 #include <string.h>
 #include <math.h>
 
-// Constants for managing the two timers in assignment 2B.
+/*
+ * Constants for managing the two timers in assignment 2B.
+ */
 int NUM_TIMERS = 2;
 int RTS_TIMER = 0;
 int PROBE_TIMER = 1;
 
-// make args struct to pass to timeout function
-struct callback_args
-{
-    serverinfo_t *si;
-    chisocketentry_t *entry;
-    tcp_timer_type_t type;
-};
+
+/*
+ * callback_args_t - Structure to store arguments for the timeout function
+ */
+typedef struct {
+    serverinfo_t *si;         // Server information
+    chisocketentry_t *entry;  // Socket entry
+    tcp_timer_type_t type;    // Type of TCP timer
+} callback_args_t;
+
 
 /*
  * default_callback - Default callback function for probe
