@@ -45,8 +45,23 @@
 #include "chitcp/multitimer.h"
 #include "chitcp/log.h"
 
-// helper function that manually cancels the timer and removes it from the linked list
-// this function is used inside of a locked mutex function so we dont need to lock the mutex here
+
+/*                                                           */
+/*                  Additional Functions                     */
+/*                                                           */
+
+
+/*
+ * end_of_timer - Manually cancel the timer and remove it from the linked list
+ *
+ * This function is used inside a locked mutex function, so there is no need 
+ * to lock the mutex here.
+ *
+ * timer: Single timer structure
+ * mt: Multi-timer structure
+ *
+ * Returns: nothing.
+ */
 void end_of_timer(single_timer_t *timer, multi_timer_t *mt)
 {
     // Cancel the timer
@@ -74,8 +89,16 @@ void end_of_timer(single_timer_t *timer, multi_timer_t *mt)
 }
 
 
-// helper function to directly add the timeout to a starttime struct timespec
-void add_nanoseconds(struct timespec *time, uint64_t nanoseconds) {
+/*
+ * add_nanoseconds - Directly add the timeout to a starttime struct timespec
+ *
+ * time: Pointer to the timespec structure
+ * nanoseconds: Number of nanoseconds to add
+ *
+ * Returns: nothing.
+ */
+void add_nanoseconds(struct timespec *time, uint64_t nanoseconds)
+{
     uint64_t seconds_to_add = nanoseconds / 1000000000;
     uint64_t remaining_nanoseconds = nanoseconds % 1000000000;
 
@@ -90,7 +113,14 @@ void add_nanoseconds(struct timespec *time, uint64_t nanoseconds) {
     }
 }
 
-// create a thread function directed to by our pthread_create call
+
+/*
+ * mt_thread_function - Thread function for pthread_create call
+ *
+ * args: Arguments passed to the thread function
+ *
+ * Returns: Pointer to the result of the thread function.
+ */
 void *mt_thread_function(void *args)
 {
     chilog(DEBUG, "Inside of function: mt_thread");
@@ -157,6 +187,12 @@ void *mt_thread_function(void *args)
 
     return NULL;
 }
+
+
+/*                                                           */
+/*                    Original Functions                     */
+/*                                                           */
+
 
 /* See multitimer.h */
 int timespec_subtract(struct timespec *result, struct timespec *x, struct timespec *y)
