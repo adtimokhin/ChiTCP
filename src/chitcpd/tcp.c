@@ -1044,7 +1044,6 @@ int chitcpd_packet_handler_helper(serverinfo_t *si, chisocketentry_t *entry, tcp
         }
         else if (tcp_state == LAST_ACK)
         {
-            /* Awaits implementation */
 
             rts_remove(si, entry, event, rcvd_packet);
             
