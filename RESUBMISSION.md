@@ -64,9 +64,11 @@ to implement managing the timer thread.
 
 Changes made to pass additional tests
 -------------------------------------
-<COMPLETE THIS SECTION>
+The only tests we were passing previously were the Timer API tests, so all new 
+changes causing us to pass more tests are included in the "Substantial new code 
+added to your submission" section.
 
 
 Other changes
 -------------
-<COMPLETE THIS SECTION>
+n/a
